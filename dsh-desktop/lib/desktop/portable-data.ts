@@ -40,6 +40,27 @@ export const PORTABLE_SHARE_FILE = 'eac-portable-share.json';
  * 完整数据（#528 评审 2/3）。
  */
 export const PORTABLE_COPY_STATE_FILE = '.eac-copy-state.json';
+/**
+ * 一次性迁移请求记录（数据根内）。
+ *
+ * L1 把 mode/source 留在**壳进程**环境里；sidecar 崩溃后 `boot.start` 会在同一个
+ * 壳进程里重生 sidecar 并继承同样的变量。没有「已消费」记录时，一次成功的
+ * import/reset/relocate 会被重做：导入后用新来源覆盖新会话、reset 后再次隔离
+ * 活动环境。因此 L1 每次启动决策生成一次性 request 令牌，L2 在这里先记
+ * `pending`、数据操作成功后再记 `done`；同一令牌再次进入时直接跳过。
+ */
+export const PORTABLE_REQUEST_FILE = '.eac-portable-request.json';
+
+export interface PortableRequestRecord {
+  schemaVersion: 1;
+  request: string;
+  mode: 'import' | 'relocate' | 'reset';
+  source: string;
+  state: 'pending' | 'done';
+  attempts: number;
+  startedAt: string;
+  finishedAt?: string;
+}
 
 export const PORTABLE_MODES = ['owned', 'pointer', 'handoff', 'explicit', 'import', 'relocate', 'reset'] as const;
 export type PortableMode = typeof PORTABLE_MODES[number];
@@ -83,6 +104,8 @@ export interface PrepareOptions {
   mode?: string | undefined;
   sourceRoot?: string | undefined;
   channel?: string | undefined;
+  /** L1 的一次性迁移请求令牌：同一壳进程内稳定，冷启动后变化。 */
+  request?: string | undefined;
   log?: ((tag: string, message: string) => void) | undefined;
   /** 测试接缝：默认调用真实 dpx；窄接口避免把宿主对象声明成 any。 */
   ensure?: ((env: NodeJS.ProcessEnv) => EnsuredEnvironment) | undefined;
@@ -95,6 +118,8 @@ export interface PortableRuntime {
   programRoot: string;
   channel: string;
   migrated?: boolean;
+  /** 同令牌的迁移请求已完成，本次是 sidecar 重生后的空操作。 */
+  consumed?: boolean;
   sourceEnvironmentRoot?: string;
 }
 
@@ -110,6 +135,47 @@ function now(): string {
 
 function normalizeMode(value: string | undefined): PortableMode {
   return value && (PORTABLE_MODES as readonly string[]).includes(value) ? value as PortableMode : 'explicit';
+}
+
+const REQUEST = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+function normalizeRequest(value: string | undefined): string | null {
+  const raw = String(value ?? '').trim();
+  return REQUEST.test(raw) ? raw : null;
+}
+
+/** 当前进程看到的迁移请求令牌：优先显式入参，其次 L1 注入的环境变量。 */
+function requestToken(options?: {request?: string | undefined}): string | null {
+  return normalizeRequest(options?.request ?? process.env.DSH_EAC_PORTABLE_REQUEST);
+}
+
+export function readRequestRecord(dataRoot: string): PortableRequestRecord | null {
+  const value = readJson(path.join(dataRoot, PORTABLE_REQUEST_FILE));
+  if (!value || value.schemaVersion !== 1 || typeof value.request !== 'string'
+    || !['import', 'relocate', 'reset'].includes(String(value.mode))
+    || !['pending', 'done'].includes(String(value.state))
+    || typeof value.startedAt !== 'string') return null;
+  return value as unknown as PortableRequestRecord;
+}
+
+function writeRequestRecord(dataRoot: string, record: PortableRequestRecord): void {
+  writeJsonAtomic(path.join(dataRoot, PORTABLE_REQUEST_FILE), record);
+}
+
+/**
+ * 数据操作已成功：把同一请求标成 `done`。
+ *
+ * 令牌为 `null`（旧壳/自动化环境没有注入令牌）时只接受同样无令牌写入的记录，
+ * 避免把「别的一次决策」误判成已完成。
+ *
+ * 这一步失败必须上抛（fail closed）——否则「数据已迁移但请求仍 pending」会让
+ * 下一次 sidecar 重生再跑一遍，正是要修掉的覆盖/隔离现场。
+ */
+function markRequestComplete(dataRoot: string, request: string | null, mode: string): void {
+  const previous = readRequestRecord(dataRoot);
+  if (!previous || previous.mode !== mode) return;
+  if (request ? previous.request !== request : previous.request !== '') return;
+  writeRequestRecord(dataRoot, {...previous, state: 'done', finishedAt: now()});
 }
 
 function absolute(value: string, label: string): string {
@@ -439,6 +505,7 @@ function prepareImport(options: PrepareOptions, dataRoot: string): PortableRunti
   markCopyState(ensured.paths.root, 'in-progress', found.root);
   const stats = copyEnvironmentContents(found.root, ensured.paths.root, options.log);
   markCopyState(ensured.paths.root, 'complete', found.root, stats);
+  markRequestComplete(dataRoot, requestToken(options), 'import');
   copyAuxiliaryData(sourceRoot, dataRoot, options.log);
   repairHostClosure(ensured.paths.dshHome, absolute(options.programRoot, 'program'));
   return {mode: 'import', dataRoot, installRoot: absolute(options.installRoot, 'install'), programRoot: absolute(options.programRoot, 'program'), channel, migrated: true, sourceEnvironmentRoot: found.root};
@@ -485,6 +552,7 @@ function prepareRelocate(options: PrepareOptions, dataRoot: string): PortableRun
   markCopyState(ensured.paths.root, 'in-progress', source.root);
   const stats = copyEnvironmentContents(source.root, ensured.paths.root, options.log);
   markCopyState(ensured.paths.root, 'complete', source.root, stats);
+  markRequestComplete(dataRoot, requestToken(options), 'relocate');
   repairHostClosure(ensured.paths.dshHome, absolute(options.programRoot, 'program'));
   return {mode: 'relocate', dataRoot, installRoot: absolute(options.installRoot, 'install'), programRoot: absolute(options.programRoot, 'program'), channel, migrated: true, sourceEnvironmentRoot: source.root};
 }
@@ -502,6 +570,7 @@ function prepareReset(options: PrepareOptions, dataRoot: string): PortableRuntim
   if (exists(binding)) {
     try {fs.renameSync(binding, path.join(dataRoot, '.eac-data-binding.stale-' + secureName(now())));} catch { /* 旧绑定可有可无 */ }
   }
+  markRequestComplete(dataRoot, requestToken(options), 'reset');
   return {mode: 'reset', dataRoot, installRoot: absolute(options.installRoot, 'install'), programRoot: absolute(options.programRoot, 'program'), channel, migrated: Boolean(stale)};
 }
 
@@ -514,6 +583,38 @@ export function preparePortableData(options: PrepareOptions): PortableRuntime {
   const dataRoot = absolute(options.dataRoot, 'data-root');
   const mode = normalizeMode(options.mode);
   fs.mkdirSync(dataRoot, {recursive: true});
+  const request = requestToken(options);
+  if (mode === 'import' || mode === 'relocate' || mode === 'reset') {
+    const previous = readRequestRecord(dataRoot);
+    const source = mode === 'import' ? path.resolve(String(options.sourceRoot || '')) : '';
+    // 有令牌按令牌判定；旧壳/自动化没有令牌时按「无令牌记录 + 同模式同来源」判定，
+    // 这样按同一进程环境重复驱动的现场也不会二次消费。
+    const sameRequest = request ? previous?.request === request : previous?.request === '';
+    const sameSource = Boolean(request) || previous?.source === source;
+    if (previous && sameRequest && sameSource && previous.mode === mode && previous.state === 'done') {
+      // 同一个壳进程里 sidecar 重生（/died 的 boot.start）：上次已成功完成，
+      // 再跑一遍会覆盖新数据或再次隔离活动环境。
+      options.log?.('portable', `迁移请求 ${request ?? '(无令牌)'} 已在本壳进程内完成，跳过重复 ${mode}`);
+      return {
+        mode: 'owned',
+        dataRoot,
+        installRoot: absolute(options.installRoot, 'install'),
+        programRoot: absolute(options.programRoot, 'program'),
+        channel: channelPreference(options, dataRoot).channel,
+        consumed: true,
+      };
+    }
+    writeRequestRecord(dataRoot, {
+      schemaVersion: 1,
+      request: request ?? '',
+      mode,
+      source,
+      state: 'pending',
+      // 重试次数跨「冷启动换令牌」也要累计，便于诊断反复失败的现场。
+      attempts: previous && previous.mode === mode && previous.source === source ? previous.attempts + 1 : 1,
+      startedAt: now(),
+    });
+  }
   if (mode === 'import') return prepareImport(options, dataRoot);
   if (mode === 'relocate') return prepareRelocate(options, dataRoot);
   if (mode === 'reset') return prepareReset(options, dataRoot);
@@ -538,6 +639,9 @@ export function finishPortableData(options: FinishOptions): void {
   if (mode === 'explicit') return;
   // owned / import / relocate / reset：当前根已完全由本便携目录拥有。
   writeOwnerRecord(dataRoot, ensured.paths.root, ensured.registryHome, ensured.channel, options.installRoot);
+  // 兜底：prepare 阶段已标记过完成；这里再标一次，保证「写所有权成功」与
+  // 「请求已消费」一致（同一 request 才会生效）。
+  markRequestComplete(dataRoot, requestToken(), mode);
   removeShareMarker(dataRoot);
   removePointerRecord(options.installRoot);
 }

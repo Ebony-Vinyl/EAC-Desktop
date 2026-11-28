@@ -901,9 +901,13 @@ const PORTABLE_MARKER_FILE: &str = ".dsh-portable";
 const PORTABLE_DATA_DIR: &str = "data";
 const PORTABLE_OWNER_FILE: &str = "eac-data-owner.json";
 const PORTABLE_POINTER_FILE: &str = ".dsh-portable-data.json";
+const PORTABLE_REQUEST_FILE: &str = ".eac-portable-request.json";
 const PORTABLE_FLAG_ENV: &str = "DSH_EAC_PORTABLE";
 const PORTABLE_MODE_ENV: &str = "DSH_EAC_PORTABLE_MODE";
 const PORTABLE_SOURCE_ENV: &str = "DSH_EAC_PORTABLE_SOURCE";
+/// 一次性迁移请求令牌：同一壳进程内稳定（sidecar 重生时不变），冷启动后变化。
+/// L2 用它区分「同一个请求的重试/重生」与「新的一次迁移决策」。
+const PORTABLE_REQUEST_ENV: &str = "DSH_EAC_PORTABLE_REQUEST";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PortablePlan {
@@ -984,7 +988,26 @@ fn pointer_data_root(exe_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     (path.is_absolute() && path.is_dir() && !same_abs_path(&path, exe_dir)).then_some(path)
 }
 
+fn has_stale_environment(root: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else { return false; };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().starts_with("dpx.stale-")
+            && entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+    })
+}
+
 fn has_environment_data(root: &std::path::Path) -> bool {
+    has_live_environment_data(root)
+        // 搬迁中断现场：`dpx` 已被隔离成 `dpx.stale-*`，顶层 binding 也已移入
+        // stale，当前根里既没有 dpx/ 也没有 binding，但**完整数据就在 stale 里**。
+        // 这里必须算「有数据」，否则会被判成 Owned 去新建空环境并写所有权，
+        // 直接绕过 stale 恢复。
+        || has_stale_environment(root)
+}
+
+/// 「活动的」产品数据：只认 dpx 环境目录与顶层 binding。
+/// 旧安装版数据根不用它做 stale 恢复（stale 只属于便携搬迁现场）。
+fn has_live_environment_data(root: &std::path::Path) -> bool {
     root.join("dpx").join("dsh-environments").is_dir() || root.join("eac-data-binding.json").is_file()
 }
 
@@ -1047,8 +1070,56 @@ fn plan_portable_data(
     }
 }
 
-fn portable_choice_override() -> Option<String> {
-    std::env::var("DSH_EAC_PORTABLE_CHOICE")
+/// 上一次迁移请求中断时的恢复目标（由 L2 写在数据根的 pending 记录驱动）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PortablePending {
+    Import(std::path::PathBuf),
+    Relocate,
+    Reset,
+}
+
+/// 一次性请求令牌：壳进程内唯一，冷启动后换成新值。
+fn new_portable_request_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{:x}", std::process::id(), nanos)
+}
+
+/// 纯决策：pending 记录该怎么续跑。所有权记录已存在时不再续跑，交给正常决策。
+fn plan_pending_migration(
+    owner_present: bool,
+    mode: &str,
+    source: Option<&std::path::Path>,
+    source_exists: bool,
+) -> Option<PortablePending> {
+    if owner_present {
+        return None;
+    }
+    match mode {
+        "relocate" => Some(PortablePending::Relocate),
+        "reset" => Some(PortablePending::Reset),
+        "import" if source_exists => Some(PortablePending::Import(source?.to_path_buf())),
+        _ => None,
+    }
+}
+
+/// 读取数据根里的 pending 迁移记录（L2 只有在数据操作成功后才改写 done）。
+fn pending_portable_migration(data_root: &std::path::Path, owner_present: bool) -> Option<PortablePending> {
+    let value = read_json_file(&data_root.join(PORTABLE_REQUEST_FILE))?;
+    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+        || value.get("state").and_then(Value::as_str) != Some("pending")
+    {
+        return None;
+    }
+    let mode = value.get("mode").and_then(Value::as_str)?;
+    let source = value.get("source").and_then(Value::as_str).map(std::path::PathBuf::from);
+    let source_exists = source.as_deref().is_some_and(std::path::Path::is_dir);
+    plan_pending_migration(owner_present, mode, source.as_deref(), source_exists)
+}
+
+fn portable_choice_override() -> Option<String> {    std::env::var("DSH_EAC_PORTABLE_CHOICE")
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
@@ -1174,7 +1245,17 @@ fn apply_portable_startup() -> Result<(), String> {
     let owner = owner_data_root(&data);
     let pointer = pointer_data_root(exe_dir);
     let legacy = default_product_root_without_portable();
-    let legacy_has = has_environment_data(&legacy);
+    // 旧安装版数据根只按「活动数据」判定：dpx.stale-* 只属于便携搬迁现场，
+    // 不能让它把安装版旧数据误判成可导入来源（导入只读活动环境）。
+    let legacy_has = has_live_environment_data(&legacy);
+    // 上一次迁移在「隔离旧 dpx / 移走 binding」之后、创建新环境之前中断时，
+    // 当前根里只剩 pending 记录与 dpx.stale-*。这种现场不能按 Owned 新建空环境，
+    // 必须按记录续跑；显式根/指针根优先（它们决定本次真正使用的数据根）。
+    let pending = if explicit.is_none() && pointer.is_none() {
+        pending_portable_migration(&data, owner.is_some())
+    } else {
+        None
+    };
     let plan = plan_portable_data(
         true,
         explicit.as_deref(),
@@ -1185,23 +1266,32 @@ fn apply_portable_startup() -> Result<(), String> {
         &legacy,
         legacy_has,
     );
-    let (root, mode, source) = match plan {
-        PortablePlan::NotPortable => return Ok(()),
-        PortablePlan::Explicit { root, handoff } => (root, if handoff { "handoff" } else { "explicit" }, None),
-        PortablePlan::Pointer { root } => (root, "pointer", None),
-        PortablePlan::Owned { root } | PortablePlan::Fresh { root } => (root, "owned", None),
-        PortablePlan::Reconcile { root } => match ask_reconcile(&root) {
-            PortableStartupChoice::Relocate => (root, "relocate", None),
-            PortableStartupChoice::Reset => (root, "reset", None),
-            PortableStartupChoice::Exit => std::process::exit(0),
-            PortableStartupChoice::Import => (root, "relocate", None),
-        },
-        PortablePlan::ImportLegacy { root, legacy } => match ask_import(&legacy) {
-            PortableStartupChoice::Import => (root, "import", Some(legacy)),
-            PortableStartupChoice::Reset => (root, "reset", None),
-            PortableStartupChoice::Exit => std::process::exit(0),
-            PortableStartupChoice::Relocate => (root, "import", Some(legacy)),
-        },
+    let (root, mode, source) = if let Some(pending) = pending {
+        eprintln!("[portable] 检测到未完成的迁移，按记录恢复：{pending:?}");
+        match pending {
+            PortablePending::Import(legacy) => (data.clone(), "import", Some(legacy)),
+            PortablePending::Relocate => (data.clone(), "relocate", None),
+            PortablePending::Reset => (data.clone(), "reset", None),
+        }
+    } else {
+        match plan {
+            PortablePlan::NotPortable => return Ok(()),
+            PortablePlan::Explicit { root, handoff } => (root, if handoff { "handoff" } else { "explicit" }, None),
+            PortablePlan::Pointer { root } => (root, "pointer", None),
+            PortablePlan::Owned { root } | PortablePlan::Fresh { root } => (root, "owned", None),
+            PortablePlan::Reconcile { root } => match ask_reconcile(&root) {
+                PortableStartupChoice::Relocate => (root, "relocate", None),
+                PortableStartupChoice::Reset => (root, "reset", None),
+                PortableStartupChoice::Exit => std::process::exit(0),
+                PortableStartupChoice::Import => (root, "relocate", None),
+            },
+            PortablePlan::ImportLegacy { root, legacy } => match ask_import(&legacy) {
+                PortableStartupChoice::Import => (root, "import", Some(legacy)),
+                PortableStartupChoice::Reset => (root, "reset", None),
+                PortableStartupChoice::Exit => std::process::exit(0),
+                PortableStartupChoice::Relocate => (root, "import", Some(legacy)),
+            },
+        }
     };
     ensure_data_root_writable(&root)?;
     // 临时目录也收进便携数据根：WebView2/Chromium 与壳进程的临时文件不再落
@@ -1216,6 +1306,11 @@ fn apply_portable_startup() -> Result<(), String> {
     std::env::set_var(PORTABLE_FLAG_ENV, "1");
     std::env::set_var("DSH_EAC_DATA_ROOT", &root);
     std::env::set_var(PORTABLE_MODE_ENV, mode);
+    // 迁移类模式写一次性令牌：同一壳进程里的 sidecar 重生（boot.start）拿到同一个
+    // 值，L2 据此跳过已完成的请求；冷启动会得到新值，不会误跳过新的迁移决策。
+    if matches!(mode, "import" | "relocate" | "reset") {
+        std::env::set_var(PORTABLE_REQUEST_ENV, new_portable_request_id());
+    }
     // 注册表位置也写进壳进程环境：/died 页的 environment-diagnose 是壳直接
     // spawn 的，不会经过 Sidecar::spawn 的 cmd.env；不写就会去读全局
     // %LOCALAPPDATA%\DSH\DPX，把正常环境误报成「未登记」。
@@ -6160,6 +6255,104 @@ mod portable_data_tests {
         assert!(same_abs_path(Path::new(r"C:\Users\U\AppData\Local\EAC"), Path::new(r"c:/users/u/appdata/local/eac/")));
         assert!(same_abs_path(Path::new(r"\\?\C:\EAC"), Path::new(r"C:\EAC")));
         assert!(!same_abs_path(Path::new(r"C:\EAC"), Path::new(r"C:\EAC-old")));
+    }
+
+    /// 搬迁中断现场：dpx 已隔离成 dpx.stale-*、顶层 binding 也移走了，
+    /// 当前根里既没有 dpx/dsh-environments 也没有 binding。必须算「有数据」，
+    /// 否则 plan 会返回 Owned 去新建空环境并写所有权，绕过 stale 恢复。
+    #[test]
+    fn stale_only_scene_is_data_not_an_owned_empty_root() {
+        let base = temp_dir("stale-only");
+        let data = data_root(&base);
+        let stale = data.join("dpx.stale-2026-11-28T00-00-00-000Z");
+        std::fs::create_dir_all(stale.join("dsh-environments").join("eac-beta")).expect("stale env");
+        std::fs::write(stale.join("dsh-environments").join("eac-beta").join(".dpx-environment.json"), "{}").expect("manifest");
+        assert!(super::has_stale_environment(&data), "dpx.stale-* 必须被识别为迁移现场");
+        assert!(super::has_environment_data(&data), "只有 stale 的现场必须算有数据");
+        let plan = plan_portable_data(true, None, false, &data, None, None, &base.join("legacy"), false);
+        assert_eq!(
+            plan,
+            PortablePlan::Reconcile { root: data.clone() },
+            "stale 现场不能判成 Owned（会新建空环境并写所有权）"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pending_relocation_resumes_from_the_request_record() {
+        let base = temp_dir("pending-relocate");
+        let data = data_root(&base);
+        std::fs::create_dir_all(data.join("dpx.stale-2026-11-28T00-00-00-000Z")).expect("stale dir");
+        let record = serde_json::json!({
+            "schemaVersion": 1,
+            "request": "shell-1",
+            "mode": "relocate",
+            "source": "",
+            "state": "pending",
+            "attempts": 1,
+            "startedAt": "2026-11-28T00:00:00.000Z",
+        });
+        std::fs::write(data.join(super::PORTABLE_REQUEST_FILE), record.to_string()).expect("record");
+        assert_eq!(
+            super::pending_portable_migration(&data, false),
+            Some(super::PortablePending::Relocate)
+        );
+        // 所有权记录已存在时不续跑（正常决策优先）。
+        assert_eq!(super::pending_portable_migration(&data, true), None);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pending_import_requires_a_readable_source() {
+        let base = temp_dir("pending-import");
+        let data = data_root(&base);
+        std::fs::create_dir_all(&data).expect("data dir");
+        let source = base.join("legacy");
+        let record = serde_json::json!({
+            "schemaVersion": 1,
+            "request": "shell-2",
+            "mode": "import",
+            "source": source.to_string_lossy(),
+            "state": "pending",
+            "attempts": 1,
+            "startedAt": "2026-11-28T00:00:00.000Z",
+        });
+        std::fs::write(data.join(super::PORTABLE_REQUEST_FILE), record.to_string()).expect("record");
+        assert_eq!(
+            super::pending_portable_migration(&data, false),
+            None,
+            "导入源不存在时不能盲目续跑"
+        );
+        std::fs::create_dir_all(&source).expect("source dir");
+        assert_eq!(
+            super::pending_portable_migration(&data, false),
+            Some(super::PortablePending::Import(source.clone()))
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pending_reset_is_resumed_and_unknown_modes_are_ignored() {
+        let base = temp_dir("pending-reset");
+        let data = data_root(&base);
+        std::fs::create_dir_all(&data).expect("data dir");
+        let write = |mode: &str| {
+            let record = serde_json::json!({
+                "schemaVersion": 1,
+                "request": "shell-3",
+                "mode": mode,
+                "source": "",
+                "state": "pending",
+                "attempts": 1,
+                "startedAt": "2026-11-28T00:00:00.000Z",
+            });
+            std::fs::write(data.join(super::PORTABLE_REQUEST_FILE), record.to_string()).expect("record");
+        };
+        write("reset");
+        assert_eq!(super::pending_portable_migration(&data, false), Some(super::PortablePending::Reset));
+        write("owned");
+        assert_eq!(super::pending_portable_migration(&data, false), None, "非迁移模式不得续跑");
+        let _ = std::fs::remove_dir_all(base);
     }
 }
 

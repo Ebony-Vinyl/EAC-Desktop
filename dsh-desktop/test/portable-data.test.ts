@@ -11,6 +11,8 @@ const portable = require('../lib/desktop/portable-data.js') as {
   PORTABLE_POINTER_FILE: string;
   PORTABLE_SHARE_FILE: string;
   PORTABLE_COPY_STATE_FILE: string;
+  PORTABLE_REQUEST_FILE: string;
+  readRequestRecord(dataRoot: string): {request: string; mode: string; state: string; attempts: number} | null;
   readOwnerRecord(dataRoot: string): {dataRoot: string; channel: string; createdAt: string} | null;
   readPointerRecord(installRoot: string): {dataRoot: string; reason: string} | null;
   writeOwnerRecord(dataRoot: string, environmentRoot: string, registryHome: string, channel: string, installRoot: string): Record<string, unknown>;
@@ -23,6 +25,7 @@ const portable = require('../lib/desktop/portable-data.js') as {
     dataRoot: string;
     migrated?: boolean;
     channel: string;
+    consumed?: boolean;
     sourceEnvironmentRoot?: string;
   };
   finishPortableData(options: Record<string, unknown>): void;
@@ -341,4 +344,74 @@ test('relocate fails closed when every environment is an interrupted copy', t =>
   assert.equal(stale.length, 1, '中断现场必须保留，不能删除');
   assert.equal(fs.readFileSync(path.join(data, stale[0]!, 'dsh-environments', 'eac-beta', 'dsh-home', 'session-a.jsonl'), 'utf8'), 'a');
   assert.equal(fs.existsSync(path.join(data, 'eac-data-owner.json')), false, '失败时不能写所有权记录');
+});
+
+test('import request is consumed once per shell session (sidecar rebirth keeps new data)', t => {  const root = temporary(t);
+  const source = path.join(root, 'legacy');
+  const storage = path.join(source, 'dpx');
+  const sourceEnv = environment(storage, 'beta', {'session.jsonl': 'old session'});
+  fs.writeFileSync(path.join(source, 'eac-data-binding.json'), JSON.stringify({schemaVersion: 1, product: 'eac-desktop', channel: 'beta', environmentRoot: sourceEnv, storageRoot: storage, dshHome: path.join(sourceEnv, 'dsh-home'), registryHome: path.join(storage, 'registry'), profile: 'web-desktop'}));
+  const data = path.join(root, 'install', 'data');
+  // L1 在壳进程里保留 mode/source：sidecar 崩溃重生时令牌不变。
+  const options = {mode: 'import', sourceRoot: source, dataRoot: data, installRoot: path.join(root, 'install'), programRoot: path.join(root, 'program'), channel: 'beta', request: 'shell-1', ensure: ensureStub};
+  const first = withBuildChannel('beta', () => portable.preparePortableData(options));
+  assert.equal(first.mode, 'import');
+  assert.equal(portable.readRequestRecord(data)?.state, 'done');
+  const target = path.join(data, 'dpx', 'dsh-environments', 'eac-beta', 'dsh-home', 'session.jsonl');
+  fs.writeFileSync(target, 'new session');
+  const second = withBuildChannel('beta', () => portable.preparePortableData(options));
+  assert.equal(second.consumed, true, '同一壳进程内重生的 sidecar 必须跳过已完成请求');
+  assert.equal(second.mode, 'owned');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'new session', '重生不得用旧来源覆盖新数据');
+});
+
+test('reset request is consumed once per shell session (active environment survives rebirth)', t => {
+  const root = temporary(t); const {install, data} = layout(root);
+  const options = {mode: 'reset', dataRoot: data, installRoot: install, programRoot: path.join(root, 'program'), channel: 'beta', request: 'shell-2'};
+  const first = withBuildChannel('beta', () => portable.preparePortableData(options));
+  assert.equal(first.mode, 'reset');
+  const staleAfterFirst = fs.readdirSync(data).filter(name => name.startsWith('dpx.stale-')).length;
+  assert.equal(staleAfterFirst, 1);
+  const envRoot = path.join(data, 'dpx', 'dsh-environments', 'eac-beta');
+  ensureStub({DSH_EAC_DATA_ROOT: data, DSH_EAC_CHANNEL: 'beta'} as NodeJS.ProcessEnv);
+  fs.writeFileSync(path.join(envRoot, 'dsh-home', 'session.jsonl'), 'fresh session');
+  const second = withBuildChannel('beta', () => portable.preparePortableData(options));
+  assert.equal(second.consumed, true);
+  assert.equal(fs.readdirSync(data).filter(name => name.startsWith('dpx.stale-')).length, staleAfterFirst, '重生不得再次隔离活动环境');
+  assert.equal(fs.readFileSync(path.join(envRoot, 'dsh-home', 'session.jsonl'), 'utf8'), 'fresh session', 'reset 后的新会话必须保留');
+});
+
+test('a failed migration attempt stays pending so the retry can finish', t => {
+  const root = temporary(t); const {install, data} = layout(root);
+  const base = {mode: 'relocate', dataRoot: data, installRoot: install, programRoot: path.join(root, 'program'), channel: 'beta'};
+  const failing = () => { throw new Error('ensure-failed'); };
+  assert.throws(
+    () => withBuildChannel('beta', () => portable.preparePortableData({...base, request: 'shell-3', ensure: failing})),
+    /ensure-failed/,
+  );
+  assert.equal(portable.readRequestRecord(data)?.state, 'pending', '失败后必须保持 pending 以便重试');
+  assert.equal(portable.readRequestRecord(data)?.attempts, 1);
+  const retry = withBuildChannel('beta', () => portable.preparePortableData({...base, request: 'shell-3', ensure: ensureStub}));
+  assert.equal(retry.mode, 'relocate');
+  assert.equal(portable.readRequestRecord(data)?.state, 'done');
+  assert.equal(portable.readRequestRecord(data)?.attempts, 2);
+  assert.equal(fs.readFileSync(path.join(data, 'dpx', 'dsh-environments', 'eac-beta', 'dsh-home', 'session.jsonl'), 'utf8'), '会话');
+});
+
+test('a repeated migration without a request token is still consumed only once', t => {
+  const root = temporary(t);
+  const source = path.join(root, 'legacy');
+  const storage = path.join(source, 'dpx');
+  const sourceEnv = environment(storage, 'beta', {'session.jsonl': 'old session'});
+  fs.writeFileSync(path.join(source, 'eac-data-binding.json'), JSON.stringify({schemaVersion: 1, product: 'eac-desktop', channel: 'beta', environmentRoot: sourceEnv, storageRoot: storage, dshHome: path.join(sourceEnv, 'dsh-home'), registryHome: path.join(storage, 'registry'), profile: 'web-desktop'}));
+  const data = path.join(root, 'install', 'data');
+  // 旧壳/自动化只注入 mode+source，没有一次性令牌；同一环境重复驱动也不能二次消费。
+  const options = {mode: 'import', sourceRoot: source, dataRoot: data, installRoot: path.join(root, 'install'), programRoot: path.join(root, 'program'), channel: 'beta', ensure: ensureStub};
+  const first = withoutChannelEnv(() => portable.preparePortableData(options));
+  assert.equal(first.mode, 'import');
+  const target = path.join(data, 'dpx', 'dsh-environments', 'eac-beta', 'dsh-home', 'session.jsonl');
+  fs.writeFileSync(target, 'new session');
+  const second = withoutChannelEnv(() => portable.preparePortableData(options));
+  assert.equal(second.consumed, true, '无令牌时也必须按记录判定已完成');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'new session');
 });

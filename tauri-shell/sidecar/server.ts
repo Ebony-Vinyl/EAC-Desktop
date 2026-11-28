@@ -72,10 +72,13 @@ if (portableMode && process.env.DSH_EAC_DATA_ROOT) {
       mode: process.env.DSH_EAC_PORTABLE_MODE,
       sourceRoot: process.env.DSH_EAC_PORTABLE_SOURCE,
       channel: process.env.DSH_EAC_CHANNEL,
+      // 同一壳进程内 sidecar 重生时令牌不变：已完成的迁移请求不会被重复消费。
+      request: process.env.DSH_EAC_PORTABLE_REQUEST,
       log,
     });
     say('[portable] 数据准备完成 mode=' + portableRuntime.mode + ' root=' + portableRuntime.dataRoot
-      + (portableRuntime.migrated ? '（已迁移/隔离旧数据）' : ''));
+      + (portableRuntime.migrated ? '（已迁移/隔离旧数据）' : '')
+      + (portableRuntime.consumed ? '（请求已消费，跳过重复迁移）' : ''));
   } catch (error) {
     say('[portable] 数据准备失败（fail closed，旧数据保持原样）: ' + String((error as Error)?.stack || error));
     process.exit(3);

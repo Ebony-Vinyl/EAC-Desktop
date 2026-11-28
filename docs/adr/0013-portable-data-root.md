@@ -71,6 +71,28 @@ dpx 的 registry/环境清单和 `eac-data-binding.json` 都记录绝对路径�
 
 **为什么不用「有 `.dpx-environment.json` 就是完整」**：清单由 `createEnvironment` 在建环境时就写好，复制 GB 级内容要几分钟；中断留下的现场清单齐全、内容却缺。按清单存在判定会把半成品当来源，重试后写出的环境「看起来已完成」但静默少文件（#528 评审 2/3）。历史数据（旧版本环境根）没有标记，按原始数据处理即可。
 
+### 迁移请求只消费一次（sidecar 重生边界）
+
+L1 把 `mode`/`source` 留在**壳进程**环境里；sidecar 崩溃后 `/died` 的 `boot.start` 会在同一个壳进程里重生 sidecar 并继承同样的变量。只靠「已成功」判断不够，因为：
+
+- import 成功后应用写入的新会话会被旧来源再次覆盖；
+- reset 成功后活动环境会被再次隔离，用户看到空环境。
+
+因此：
+
+1. L1 在做出 import/relocate/reset 决策时生成一次性 `DSH_EAC_PORTABLE_REQUEST` 令牌（同一壳进程内稳定，冷启动换新值）。
+2. L2 在数据根写 `.eac-portable-request.json`：操作前 `pending`，**数据操作成功**后立刻改写 `done`（写失败即 fail closed，不放行「数据已动、记录仍 pending」的现场）。
+3. 同一令牌 + 同模式 + `done` → 直接跳过（返回 `mode=owned, consumed=true`），不碰数据。
+4. `pending` 表示上次没做完：重试继续；`attempts` 记录次数便于诊断。
+
+### 迁移中断后的冷启动恢复（L1 决策）
+
+搬迁先「隔离旧 `dpx` → 移走 binding → 建新环境」，若在中间断电，当前根里既没有 `dpx/` 也没有 `eac-data-binding.json`，完整数据只在 `dpx.stale-*` 里。此时：
+
+- `has_environment_data()` 必须把 `dpx.stale-*` 也算成「有数据」，否则 `plan_portable_data()` 会选 `Owned`，新建空环境并写所有权，绕过 stale 恢复。
+- L1 启动时读取 `.eac-portable-request.json` 的 `pending` 记录：`relocate`/`reset` 直接按记录续跑；`import` 只在记录的源目录仍存在时续跑；所有权记录存在时不续跑（正常决策优先）。
+- 显式根 / 指针根优先于 pending 续跑：它们决定本次真正使用的数据根。
+
 `/died` 页的环境诊断由 L1 直接 spawn，不经过 sidecar 的 `cmd.env`；因此 L1 必须把 `DSH_EAC_DPX_REGISTRY_HOME` 写进自身进程环境，否则诊断会读全局 `%LOCALAPPDATA%\DSH\DPX`，把正常便携环境误报成「未登记」。
 
 启动选择框可用环境变量 `DSH_EAC_PORTABLE_CHOICE=import|relocate|new|exit` 跳过（仅本地验收/自动化使用；非法值仍走原生对话框）。
