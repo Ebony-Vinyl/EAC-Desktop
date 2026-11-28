@@ -39,6 +39,19 @@ test('overlay guard identity points to its own source ledger entry', () => {
   assert.equal(component?.version, identity.version);
 });
 
+test('overlay guard is bundled and registered without enabling automatic updates', async () => {
+  const {builtinPluginDirs} = await import('../../tauri-shell/distro.mjs');
+  const {COMPANION_PLUGINS} = await import('../lib/desktop/companion-sync.js');
+  const {PLUGIN_UPDATE_SOURCES} = await import('../lib/desktop/plugin-sync-registry.js');
+  for (const distro of ['lite', 'full']) {
+    assert.ok(builtinPluginDirs(distro).includes('dsh-overlay-guard'), `${distro} must bundle the overlay guard`);
+  }
+  assert.deepEqual(COMPANION_PLUGINS.find(plugin => plugin.id === 'dsh-overlay-guard'), {
+    id: 'dsh-overlay-guard', name: 'dsh-overlay-guard', dir: 'dsh-overlay-guard',
+  });
+  assert.equal(PLUGIN_UPDATE_SOURCES['dsh-overlay-guard'], undefined);
+});
+
 test('ADR 0008 delegates distribution counts to .sync/plugin-distribution.json without stale hardcoded totals', () => {
   const adr = readFileSync(
     join(repoRoot, 'docs', 'adr', '0008-plugin-distribution-boundary.md'),
