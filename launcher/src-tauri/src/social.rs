@@ -153,10 +153,6 @@ impl Engine {
         files::read_json::<Credentials>(&path).ok()
     }
 
-    pub(crate) fn github_authenticated(&self) -> bool {
-        self.read_credentials().is_some()
-    }
-
     fn write_credentials(&self, credentials: &Credentials) -> Result<()> {
         let path = self.credentials_path()?;
         files::atomic_json(&path, credentials)?;
@@ -285,11 +281,11 @@ impl Engine {
         body: Option<Value>,
     ) -> Result<ApiResponse> {
         let mut headers = vec![
-            ("Accept".to_string(), "application/vnd.github+json".to_string()),
             (
-                "X-GitHub-Api-Version".to_string(),
-                "2022-11-28".to_string(),
+                "Accept".to_string(),
+                "application/vnd.github+json".to_string(),
             ),
+            ("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string()),
         ];
         if let Some(token) = token {
             headers.push(("Authorization".to_string(), format!("Bearer {token}")));
@@ -353,7 +349,13 @@ impl Engine {
                 .or_else(|| value["error"].as_str())
                 .or_else(|| value["message"].as_str())
                 .filter(|message| !message.is_empty())
-                .unwrap_or_else(|| if raw.is_empty() { "GitHub 授权端点返回错误" } else { raw });
+                .unwrap_or_else(|| {
+                    if raw.is_empty() {
+                        "GitHub 授权端点返回错误"
+                    } else {
+                        raw
+                    }
+                });
             let hint = match status.as_u16() {
                 404 => "。请确认 Client ID 正确，并在 GitHub OAuth App 中启用 Enable Device Flow",
                 401 => "。请检查 Client ID 是否属于有效的 OAuth App",
@@ -568,7 +570,10 @@ impl Engine {
             None,
         )?;
         if response.status == StatusCode::UNAUTHORIZED {
-            return Err("GitHub 拒绝了该访问令牌。请确认令牌未过期，并包含 read:user 与 public_repo 权限。".into());
+            return Err(
+                "GitHub 拒绝了该访问令牌。请确认令牌未过期，并包含 read:user 与 public_repo 权限。"
+                    .into(),
+            );
         }
         ensure_ok(&response)?;
         let profile = profile_from(&response.body)?;
@@ -626,10 +631,7 @@ impl Engine {
                 return Err("GitHub 授权已失效，请重新登录。".into());
             }
             ensure_ok(&response)?;
-            let items = response
-                .body
-                .as_array()
-                .ok_or("GitHub 未返回 Star 列表")?;
+            let items = response.body.as_array().ok_or("GitHub 未返回 Star 列表")?;
             for item in items {
                 if let Some(name) = item["full_name"].as_str() {
                     repos.push(name.to_string());
@@ -748,9 +750,7 @@ impl Engine {
             day: day.clone(),
             at: now(),
         });
-        let cutoff = (today - Duration::days(180))
-            .format("%Y-%m-%d")
-            .to_string();
+        let cutoff = (today - Duration::days(180)).format("%Y-%m-%d").to_string();
         social.downloads.retain(|event| event.day >= cutoff);
         if social.downloads.len() > 20_000 {
             let excess = social.downloads.len() - 20_000;
@@ -868,9 +868,7 @@ fn github_error(status: StatusCode, message: &str) -> String {
 }
 
 fn profile_from(value: &Value) -> Result<GithubProfile> {
-    let id = value["id"]
-        .as_u64()
-        .ok_or("GitHub 用户信息缺少 id")?;
+    let id = value["id"].as_u64().ok_or("GitHub 用户信息缺少 id")?;
     let login = required(value, "login")?.to_owned();
     let avatar_url = value["avatar_url"]
         .as_str()
@@ -882,7 +880,12 @@ fn profile_from(value: &Value) -> Result<GithubProfile> {
         .filter(|url| url.starts_with("https://"))
         .map(str::to_owned)
         .unwrap_or_else(|| format!("https://github.com/{login}"));
-    let text = |key: &str| value[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    let text = |key: &str| {
+        value[key]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
     Ok(GithubProfile {
         id,
         login,
@@ -1015,7 +1018,9 @@ mod tests {
             "github_star",
             "market_like",
         ] {
-            let error = engine.call(action, serde_json::json!({})).expect_err("disabled");
+            let error = engine
+                .call(action, serde_json::json!({}))
+                .expect_err("disabled");
             assert!(error.contains("开发中"), "{action}: {error}");
         }
     }
@@ -1061,7 +1066,10 @@ mod tests {
     fn client_id_can_be_configured_in_settings() {
         let (engine, _dir) = temp_engine();
         engine
-            .call("save_settings", json!({"githubClientId":"Iv1.abc123def456"}))
+            .call(
+                "save_settings",
+                json!({"githubClientId":"Iv1.abc123def456"}),
+            )
             .expect("settings");
         assert_eq!(engine.github_client_id().unwrap(), "Iv1.abc123def456");
     }

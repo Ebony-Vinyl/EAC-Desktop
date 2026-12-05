@@ -230,10 +230,7 @@ impl Engine {
             })
             .unwrap_or_default();
         for (name, home) in instances {
-            push(
-                format!("实例 · {name}"),
-                Path::new(&home).join("sessions"),
-            );
+            push(format!("实例 · {name}"), Path::new(&home).join("sessions"));
         }
         let default_root = dirs::data_local_dir().map(|directory| directory.join("EACLauncher"));
         let default_root = default_root
@@ -642,7 +639,9 @@ mod tests {
             }}),
         ];
         let dir = tempfile::tempdir().expect("dir");
-        let file = dir.path().join("workspace/session-test/session.v4.jsonl.zstd");
+        let file = dir
+            .path()
+            .join("workspace/session-test/session.v4.jsonl.zstd");
         write_session(&file, &lines);
         let parsed = parse_session(&file).expect("parse");
         assert_eq!(parsed.records.len(), 1);

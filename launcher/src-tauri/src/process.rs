@@ -3,6 +3,7 @@ use crate::{
     model::{new_id, OwnedProcess, Result},
 };
 use std::{
+    cell::Cell,
     fs::OpenOptions,
     path::Path,
     process::{Child, Command, Stdio},
@@ -11,6 +12,28 @@ use std::{
 };
 #[cfg(unix)]
 use sysinfo::{Pid, ProcessesToUpdate, System};
+
+thread_local! {
+    static LAST_SPAWNED_PID: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub fn reset_last_spawned_pid() {
+    LAST_SPAWNED_PID.with(|c| c.set(None));
+}
+
+pub fn last_spawned_pid() -> Option<u32> {
+    LAST_SPAWNED_PID.with(|c| c.get())
+}
+
+/// 按 pid 强行结束整个进程树（taskkill /T /F，或 unix 进程组 SIGKILL）。
+pub fn kill(pid: u32) -> Result<()> {
+    platform::terminate(&OwnedProcess {
+        pid,
+        start_time: 0,
+        executable: String::new(),
+        job: String::new(),
+    })
+}
 
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
@@ -93,6 +116,7 @@ pub fn spawn(mut command: Command, log: &Path) -> Result<(Child, OwnedProcess)> 
         return Err("Process exited before its identity could be recorded; inspect logs".into());
     };
     let pid = child.id();
+    LAST_SPAWNED_PID.with(|c| c.set(Some(pid)));
     Ok((
         child,
         OwnedProcess {
@@ -482,6 +506,9 @@ mod tests {
         assert!(formatted.starts_with("Start process: 启动命令或参数超过系统长度上限"));
 
         let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "program missing");
-        assert_eq!(display_spawn_error(&missing), "Start process: program missing");
+        assert_eq!(
+            display_spawn_error(&missing),
+            "Start process: program missing"
+        );
     }
 }

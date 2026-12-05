@@ -49,7 +49,7 @@ try {
   // Network can be unavailable during local development. Reuse the last
   // generated records instead of shipping an empty market; provenance below
   // records that this build did not re-read the upstream revision.
-  const previous = JSON.parse(await readFile(join(root, 'public/catalog.json'), 'utf8'))
+  const previous = JSON.parse(await readFile(join(root, 'resources/catalog.json'), 'utf8'))
   offlineReuse = true
   previousPlugins = previous.plugins || []
   previousPacks = previous.packs || []
@@ -132,15 +132,6 @@ if (offlineReuse) {
       license: npmMarket.license, coreRange: npmMarket.engines?.dsh, category: '插件市场', installable: true,
     })
   } catch { /* Keep the last known dshmarket record when npm is unreachable. */ }
-
-  addPlugin({
-    id: 'eac-plugin-suite', name: 'dsh-plugin-suite', version: '0.2.1',
-    description: 'EAC/AIO 整合包完整发行版。子插件按需启用；EAC 私桥组件在官方内核上有限制。',
-    source: 'https://github.com/Ebony-Vinyl/EAC-Pack/releases/tag/v0.2.1',
-    ref: 'https://github.com/Ebony-Vinyl/EAC-Pack/releases/download/v0.2.1/dsh-plugin-suite-0.2.1.tgz',
-    sha256: 'd8a6f0a8cf9777961f29af6dfb780011d5c90481cc79e52a2973d31ea8553c2f',
-    category: '整合包管理', license: 'MIT', installable: true,
-  })
 
   provenance = {
     repository, revision, path: 'packages/market/data/index.json',
@@ -275,21 +266,6 @@ if (!mojobox) {
 const refById = new Map(plugins.filter(plugin => plugin.ref).map(plugin => [plugin.id, plugin.ref]))
 const packs = offlineReuse ? previousPacks.filter(pack => pack.id !== 'mojobox-') : []
 const packIds = new Set(packs.map(pack => pack.id))
-if (!offlineReuse) {
-  const eacPack = { ref: 'https://github.com/Ebony-Vinyl/EAC-Pack/releases/download/v0.2.1/dsh-plugin-suite-0.2.1.tgz', sha256: 'd8a6f0a8cf9777961f29af6dfb780011d5c90481cc79e52a2973d31ea8553c2f' }
-  const marketPack = plugins.find(plugin => plugin.id === 'community-dshmarket')
-  const eacMarketPack = plugins.find(plugin => plugin.id === 'eac-community-market')
-  for (const pack of [
-    { id: 'eac-community-suite', name: 'EAC / AIO 完整整合包', description: '安装 EAC-Pack v0.2.1 的完整公开发行包，保留其组件兼容性守卫。', source: 'https://github.com/Ebony-Vinyl/EAC-Pack/releases/tag/v0.2.1', plugins: [eacPack] },
-    ...(marketPack?.ref ? [{ id: 'community-market-starter', name: 'DSH 社区市场工作区', description: '官方内核与 DSH Market 的独立工作区。', source: 'https://github.com/dsh-market/dsh-market', plugins: [{ ref: marketPack.ref, ...(marketPack.sha256 ? { sha256: marketPack.sha256 } : {}) }] }] : []),
-    ...(eacMarketPack?.ref ? [{ id: 'eac-market-starter', name: 'EAC 市场起步包', description: '官方 Harness 与 EAC 社区市场的最小组合，其余插件按需安装。', source: repository, plugins: [{ ref: eacMarketPack.ref, sha256: eacMarketPack.sha256 }] }] : []),
-    { id: 'official-clean', name: '官方纯净工作区', description: '选定内核的独立 Web 实例，保持空插件集合。', source: 'https://github.com/deepseek-ai/deep-seek-harness', plugins: [] },
-  ]) {
-    if (packIds.has(pack.id)) continue
-    packs.push(pack)
-    packIds.add(pack.id)
-  }
-}
 let packsAdded = 0
 if (mojobox?.packs) {
   for (const pack of mojobox.packs) {
@@ -320,9 +296,8 @@ const catalog = {
   updatedAt: new Date().toISOString(),
   provenance,
   sources: [
-    { id: 'eac-market', name: 'EAC 社区插件市场', url: repository, description: '固定提交目录，保留上游撤回与禁止安装状态' },
+    { id: 'eac-market', name: 'Mojobox 插件市场', url: 'https://mojobox.cn/', description: 'Mojobox 插件市场站点' },
     { id: 'awesome-dsh', name: 'Awesome DSH 插件目录', url: catalogMeta?.source || 'https://awesome-dsh-plugin.com', description: 'npm 社区插件聚合目录（dsh-plugin-catalog 包）' },
-    { id: 'eac-pack', name: 'EAC Pack', url: 'https://github.com/Ebony-Vinyl/EAC-Pack', description: 'EAC / AIO 套件与官方宿主适配记录' },
     { id: 'official', name: 'DeepSeek Harness', url: 'https://github.com/deepseek-ai/deep-seek-harness', description: '官方内核与桌面端' },
     { id: 'mojobox', name: 'DSH Mojobox', url: mojoboxRepository, description: '插件与整合包收录目录' },
     { id: 'dsh-desktop', name: 'DSH-Desktop 资产', url: desktopRepository, description: '桌面端仓库内维护的插件资产清单' },
@@ -332,8 +307,7 @@ const catalog = {
   plugins,
   packs,
 }
-for (const directory of ['resources', 'public']) {
-  await mkdir(join(root, directory), { recursive: true })
-  await writeFile(join(root, directory, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n')
-}
+// 引擎通过 include_str! 读取 resources/catalog.json；不再维护浏览器侧的 public/ 拷贝。
+await mkdir(join(root, 'resources'), { recursive: true })
+await writeFile(join(root, 'resources', 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n')
 console.log(`Catalog: ${plugins.length} records; ${plugins.filter(p => p.installable).length} installable; ${packs.length} packs; +${desktopAdded} desktop assets; +${packsAdded} mojobox packs${catalogMeta ? `; community catalog ${catalogMeta.version}` : ''}${offlineReuse ? ' (offline reuse)' : ''}`)
