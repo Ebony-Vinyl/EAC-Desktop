@@ -20,10 +20,8 @@ enum Metric {
     Kernels,
     Stars,
     Likes,
-    PacksPublished,
     PacksImported,
     Searches,
-    RankingViews,
     Downloads,
     NightPlugins,
     Streak,
@@ -69,35 +67,330 @@ const fn def(
 }
 
 pub(crate) const DEFINITIONS: &[Definition] = &[
-    def("first_light", "初光", "第一次打开 EAC 启动器，深海的灯亮起。", "启航", "common", "spark", 1, 10, false, Metric::Opens),
-    def("night_watch", "守夜人", "在 00:00 到 05:00 之间打开启动器。", "启航", "rare", "moon", 1, 20, true, Metric::NightOpens),
-    def("dawn_patrol", "晨巡", "在 05:00 到 07:00 之间打开启动器。", "启航", "rare", "sunrise", 1, 20, true, Metric::DawnOpens),
-    def("first_workspace", "第一间舱室", "创建第一个独立实例。", "启航", "common", "box", 1, 15, false, Metric::Instances),
-    def("ignition", "点火", "第一次真正启动一个实例。", "启航", "common", "rocket", 1, 15, false, Metric::Launches),
-    def("twin_engines", "双引擎", "同时运行两个实例，让两套内核并行。", "启航", "epic", "layers", 2, 40, false, Metric::MaxConcurrent),
-    def("kernel_archivist", "内核考古", "安装或登记 3 个不同内核版本。", "启航", "rare", "archive", 3, 30, false, Metric::Kernels),
-    def("backup_first", "安全网", "完成第一次实例备份。", "启航", "common", "shield", 1, 15, false, Metric::Backups),
-    def("backup_keeper", "守档人", "累计完成 10 次实例备份。", "启航", "epic", "shield", 10, 45, false, Metric::Backups),
-    def("deep_diver", "深潜者", "用 GitHub 账号登录启动器。", "社交", "common", "github", 1, 20, false, Metric::GithubLogins),
-    def("first_star", "第一颗星", "直接在启动器里为项目点亮第一颗 Star。", "社交", "common", "star", 1, 20, false, Metric::Stars),
-    def("constellation", "星座", "为 5 个不同项目点亮 Star。", "社交", "epic", "constellation", 5, 50, false, Metric::Stars),
-    def("star_sailor", "星海领航", "为 15 个不同项目点亮 Star。", "社交", "legendary", "compass", 15, 80, false, Metric::Stars),
-    def("curator", "拾光者", "在插件市场点赞 10 个不同插件。", "社交", "rare", "heart", 10, 35, false, Metric::Likes),
-    def("taste_maker", "品味制造者", "在插件市场点赞 30 个不同插件。", "社交", "epic", "heart", 30, 60, false, Metric::Likes),
-    def("first_plugin", "第一枚齿轮", "为实例安装第一个插件。", "工坊", "common", "gear", 1, 15, false, Metric::Plugins),
-    def("gear_collector", "齿轮收藏家", "累计安装 10 个不同插件。", "工坊", "rare", "gear", 10, 35, false, Metric::Plugins),
-    def("module_master", "模块大师", "累计安装 30 个不同插件。", "工坊", "epic", "plug", 30, 60, false, Metric::Plugins),
-    def("night_shift", "深夜装配", "在 00:00 到 05:00 之间成功安装插件。", "工坊", "rare", "moon-gear", 1, 25, true, Metric::NightPlugins),
-    def("pack_maker", "打包师", "把自己的插件组合发布到大厅。", "工坊", "rare", "package", 1, 30, false, Metric::PacksPublished),
-    def("pack_rider", "空投乘客", "导入一个整合包清单。", "工坊", "common", "parachute", 1, 20, false, Metric::PacksImported),
-    def("market_scout", "市场侦察", "在插件市场完成 20 次搜索。", "工坊", "common", "search", 20, 20, false, Metric::Searches),
-    def("tide_watcher", "潮汐观测", "查看一次插件下载排行榜。", "工坊", "common", "chart", 1, 10, false, Metric::RankingViews),
-    def("three_days", "三日航迹", "连续 3 天打开启动器。", "坚持", "common", "calendar", 3, 20, false, Metric::Streak),
-    def("seven_days", "七日航迹", "连续 7 天打开启动器。", "坚持", "rare", "calendar-week", 7, 40, false, Metric::Streak),
-    def("thirty_days", "三十日航迹", "连续 30 天打开启动器。", "坚持", "legendary", "calendar-month", 30, 100, false, Metric::Streak),
-    def("hundred_opens", "百次下潜", "累计打开启动器 100 次。", "坚持", "epic", "waves", 100, 50, false, Metric::Opens),
-    def("download_first", "首次下潜", "从插件市场完成一次插件安装。", "工坊", "common", "download", 1, 10, false, Metric::Downloads),
-    def("download_ten", "潮汐采集者", "从插件市场完成 10 次插件安装。", "工坊", "rare", "tide", 10, 30, false, Metric::Downloads),
+    def(
+        "first_light",
+        "初光",
+        "第一次打开 EAC 启动器，深海的灯亮起。",
+        "启航",
+        "common",
+        "spark",
+        1,
+        10,
+        false,
+        Metric::Opens,
+    ),
+    def(
+        "night_watch",
+        "守夜人",
+        "在 00:00 到 05:00 之间打开启动器。",
+        "启航",
+        "rare",
+        "moon",
+        1,
+        20,
+        true,
+        Metric::NightOpens,
+    ),
+    def(
+        "dawn_patrol",
+        "晨巡",
+        "在 05:00 到 07:00 之间打开启动器。",
+        "启航",
+        "rare",
+        "sunrise",
+        1,
+        20,
+        true,
+        Metric::DawnOpens,
+    ),
+    def(
+        "first_workspace",
+        "第一间舱室",
+        "创建第一个独立实例。",
+        "启航",
+        "common",
+        "box",
+        1,
+        15,
+        false,
+        Metric::Instances,
+    ),
+    def(
+        "ignition",
+        "点火",
+        "第一次真正启动一个实例。",
+        "启航",
+        "common",
+        "rocket",
+        1,
+        15,
+        false,
+        Metric::Launches,
+    ),
+    def(
+        "twin_engines",
+        "双引擎",
+        "同时运行两个实例，让两套内核并行。",
+        "启航",
+        "epic",
+        "layers",
+        2,
+        40,
+        false,
+        Metric::MaxConcurrent,
+    ),
+    def(
+        "kernel_archivist",
+        "内核考古",
+        "安装或登记 3 个不同内核版本。",
+        "启航",
+        "rare",
+        "archive",
+        3,
+        30,
+        false,
+        Metric::Kernels,
+    ),
+    def(
+        "backup_first",
+        "安全网",
+        "完成第一次实例备份。",
+        "启航",
+        "common",
+        "shield",
+        1,
+        15,
+        false,
+        Metric::Backups,
+    ),
+    def(
+        "backup_keeper",
+        "守档人",
+        "累计完成 10 次实例备份。",
+        "启航",
+        "epic",
+        "shield",
+        10,
+        45,
+        false,
+        Metric::Backups,
+    ),
+    def(
+        "deep_diver",
+        "深潜者",
+        "用 GitHub 账号登录启动器。",
+        "社交",
+        "common",
+        "github",
+        1,
+        20,
+        false,
+        Metric::GithubLogins,
+    ),
+    def(
+        "first_star",
+        "第一颗星",
+        "直接在启动器里为项目点亮第一颗 Star。",
+        "社交",
+        "common",
+        "star",
+        1,
+        20,
+        false,
+        Metric::Stars,
+    ),
+    def(
+        "constellation",
+        "星座",
+        "为 5 个不同项目点亮 Star。",
+        "社交",
+        "epic",
+        "constellation",
+        5,
+        50,
+        false,
+        Metric::Stars,
+    ),
+    def(
+        "star_sailor",
+        "星海领航",
+        "为 15 个不同项目点亮 Star。",
+        "社交",
+        "legendary",
+        "compass",
+        15,
+        80,
+        false,
+        Metric::Stars,
+    ),
+    def(
+        "curator",
+        "拾光者",
+        "在插件市场点赞 10 个不同插件。",
+        "社交",
+        "rare",
+        "heart",
+        10,
+        35,
+        false,
+        Metric::Likes,
+    ),
+    def(
+        "taste_maker",
+        "品味制造者",
+        "在插件市场点赞 30 个不同插件。",
+        "社交",
+        "epic",
+        "heart",
+        30,
+        60,
+        false,
+        Metric::Likes,
+    ),
+    def(
+        "first_plugin",
+        "第一枚齿轮",
+        "为实例安装第一个插件。",
+        "工坊",
+        "common",
+        "gear",
+        1,
+        15,
+        false,
+        Metric::Plugins,
+    ),
+    def(
+        "gear_collector",
+        "齿轮收藏家",
+        "累计安装 10 个不同插件。",
+        "工坊",
+        "rare",
+        "gear",
+        10,
+        35,
+        false,
+        Metric::Plugins,
+    ),
+    def(
+        "module_master",
+        "模块大师",
+        "累计安装 30 个不同插件。",
+        "工坊",
+        "epic",
+        "plug",
+        30,
+        60,
+        false,
+        Metric::Plugins,
+    ),
+    def(
+        "night_shift",
+        "深夜装配",
+        "在 00:00 到 05:00 之间成功安装插件。",
+        "工坊",
+        "rare",
+        "moon-gear",
+        1,
+        25,
+        true,
+        Metric::NightPlugins,
+    ),
+    def(
+        "pack_rider",
+        "空投乘客",
+        "导入一个整合包清单。",
+        "工坊",
+        "common",
+        "parachute",
+        1,
+        20,
+        false,
+        Metric::PacksImported,
+    ),
+    def(
+        "market_scout",
+        "市场侦察",
+        "在插件市场完成 20 次搜索。",
+        "工坊",
+        "common",
+        "search",
+        20,
+        20,
+        false,
+        Metric::Searches,
+    ),
+    def(
+        "three_days",
+        "三日航迹",
+        "连续 3 天打开启动器。",
+        "坚持",
+        "common",
+        "calendar",
+        3,
+        20,
+        false,
+        Metric::Streak,
+    ),
+    def(
+        "seven_days",
+        "七日航迹",
+        "连续 7 天打开启动器。",
+        "坚持",
+        "rare",
+        "calendar-week",
+        7,
+        40,
+        false,
+        Metric::Streak,
+    ),
+    def(
+        "thirty_days",
+        "三十日航迹",
+        "连续 30 天打开启动器。",
+        "坚持",
+        "legendary",
+        "calendar-month",
+        30,
+        100,
+        false,
+        Metric::Streak,
+    ),
+    def(
+        "hundred_opens",
+        "百次下潜",
+        "累计打开启动器 100 次。",
+        "坚持",
+        "epic",
+        "waves",
+        100,
+        50,
+        false,
+        Metric::Opens,
+    ),
+    def(
+        "download_first",
+        "首次下潜",
+        "从插件市场完成一次插件安装。",
+        "工坊",
+        "common",
+        "download",
+        1,
+        10,
+        false,
+        Metric::Downloads,
+    ),
+    def(
+        "download_ten",
+        "潮汐采集者",
+        "从插件市场完成 10 次插件安装。",
+        "工坊",
+        "rare",
+        "tide",
+        10,
+        30,
+        false,
+        Metric::Downloads,
+    ),
 ];
 
 fn counter(state: &AchievementState, key: &str) -> i64 {
@@ -118,10 +411,8 @@ fn progress(def: &Definition, state: &AchievementState) -> i64 {
         Metric::Kernels => counter(state, "kernels"),
         Metric::Stars => state.stars.len() as i64,
         Metric::Likes => state.likes.len() as i64,
-        Metric::PacksPublished => counter(state, "packsPublished"),
         Metric::PacksImported => counter(state, "packsImported"),
         Metric::Searches => counter(state, "searches"),
-        Metric::RankingViews => counter(state, "rankingViews"),
         Metric::Downloads => counter(state, "downloads"),
         Metric::NightPlugins => counter(state, "nightPlugins"),
         Metric::Streak => state.best_streak.max(state.streak),
@@ -148,7 +439,12 @@ fn touch_day(state: &mut AchievementState) {
     state.last_day = today_text.clone();
     state.days.insert(today_text);
     if state.days.len() > 400 {
-        let keep: BTreeSet<String> = state.days.iter().skip(state.days.len() - 400).cloned().collect();
+        let keep: BTreeSet<String> = state
+            .days
+            .iter()
+            .skip(state.days.len() - 400)
+            .cloned()
+            .collect();
         state.days = keep;
     }
 }
@@ -175,7 +471,11 @@ pub(crate) fn summary(state: &AchievementState) -> Value {
 }
 
 impl Engine {
-    pub(crate) fn achievement_event(&self, event: &str, value: Option<&str>) -> Result<Vec<String>> {
+    pub(crate) fn achievement_event(
+        &self,
+        event: &str,
+        value: Option<&str>,
+    ) -> Result<Vec<String>> {
         self.state(|state| {
             let achievements = &mut state.achievements;
             let hour = Local::now().hour();
@@ -220,10 +520,8 @@ impl Engine {
                         achievements.likes.insert(plugin.to_string());
                     }
                 }
-                "pack_published" => bump(achievements, "packsPublished", 1),
                 "pack_imported" => bump(achievements, "packsImported", 1),
                 "market_search" => bump(achievements, "searches", 1),
-                "ranking_viewed" => bump(achievements, "rankingViews", 1),
                 "market_download" => bump(achievements, "downloads", 1),
                 other => return Err(format!("Unknown achievement event: {other}")),
             }
@@ -272,12 +570,7 @@ impl Engine {
         let event = crate::engine::required(payload, "event")?;
         if !matches!(
             event,
-            "plugin_liked"
-                | "pack_published"
-                | "pack_imported"
-                | "market_search"
-                | "ranking_viewed"
-                | "market_download"
+            "plugin_liked" | "pack_imported" | "market_search" | "market_download"
         ) {
             return Err("Unknown achievement event".into());
         }
@@ -312,13 +605,20 @@ mod tests {
     #[test]
     fn achievements_unlock_once_and_report_new_ids() {
         let (engine, _dir) = temp_engine();
-        let first = engine.achievement_event("instance_created", None).expect("event");
+        let first = engine
+            .achievement_event("instance_created", None)
+            .expect("event");
         assert!(first.contains(&"first_workspace".to_string()));
-        let second = engine.achievement_event("instance_created", None).expect("event");
+        let second = engine
+            .achievement_event("instance_created", None)
+            .expect("event");
         assert!(!second.contains(&"first_workspace".to_string()));
         let view = engine.achievements_view().expect("view");
         let definitions = view["definitions"].as_array().expect("definitions");
-        let workspace = definitions.iter().find(|item| item["id"] == "first_workspace").expect("definition");
+        let workspace = definitions
+            .iter()
+            .find(|item| item["id"] == "first_workspace")
+            .expect("definition");
         assert_eq!(workspace["current"], 1);
         assert!(workspace["unlockedAt"].is_string());
     }
@@ -327,12 +627,18 @@ mod tests {
     fn unique_sets_drive_plugin_and_star_progress() {
         let (engine, _dir) = temp_engine();
         for name in ["alpha", "beta", "gamma"] {
-            engine.achievement_event("plugin_installed", Some(name)).expect("plugin");
+            engine
+                .achievement_event("plugin_installed", Some(name))
+                .expect("plugin");
         }
         for repo in ["a/one", "b/two"] {
-            engine.achievement_event("github_star", Some(repo)).expect("star");
+            engine
+                .achievement_event("github_star", Some(repo))
+                .expect("star");
         }
-        let state = engine.state(|state| Ok(state.achievements.clone())).expect("state");
+        let state = engine
+            .state(|state| Ok(state.achievements.clone()))
+            .expect("state");
         assert_eq!(state.plugins.len(), 3);
         assert_eq!(state.stars.len(), 2);
         assert!(state.unlocked.contains_key("first_plugin"));
@@ -363,5 +669,4 @@ mod tests {
         assert_eq!(value["points"], 10);
         assert!(value["maxPoints"].as_i64().unwrap() >= 900);
     }
-
 }

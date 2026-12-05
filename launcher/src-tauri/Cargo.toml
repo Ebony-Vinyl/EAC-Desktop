@@ -7,48 +7,53 @@ default-run = "eac-launcher"
 
 [lib]
 name = "eac_launcher_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "eac-launcher"
-path = "src/main.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "eac-launcher-api"
-path = "src/bin/api.rs"
-required-features = ["api"]
+path = "src/bin/gui.rs"
 
 [features]
-default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build"]
-api = []
+default = ["gui"]
+gui = ["dep:eframe"]
 
-[build-dependencies]
-tauri-build = { version = "2", features = [], optional = true }
+[dependencies.eframe]
+version = "0.37"
+optional = true
+default-features = false
+features = ["clipboard", "default_fonts", "glow"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 fs2 = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 regex = "1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-sysinfo = "0.33"
-tauri = { version = "2", features = [], optional = true }
 tempfile = "3"
-tiny_http = "0.12"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 zstd = "0.13"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 junction = "1"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+sysinfo = "0.33"
+
+# 体积优化：LTO 全局去重 + 尺寸优先代码生成 + 单 CGU，显著缩小 release EXE。
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

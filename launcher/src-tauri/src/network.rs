@@ -165,18 +165,16 @@ impl Engine {
                         .map_err(|e| format!("Resolve download hostname: {e}"))?
                         .collect();
                     if addresses.is_empty()
-                        || addresses.iter().any(|addr| {
-                            !public_ip(addr.ip()) && !trusted_fake_ip(host, addr.ip())
-                        })
+                        || addresses
+                            .iter()
+                            .any(|addr| !public_ip(addr.ip()) && !trusted_fake_ip(host, addr.ip()))
                     {
                         return Err("Download DNS resolved to a private/reserved address".into());
                     }
                     // Pin the checked DNS answers and recheck every redirect,
                     // preventing rebinding/SSRF. With an explicit proxy the hop
                     // is the user's own proxy, which owns name resolution.
-                    builder = builder
-                        .no_proxy()
-                        .resolve_to_addrs(host, &addresses);
+                    builder = builder.no_proxy().resolve_to_addrs(host, &addresses);
                 }
             }
             let client = builder.build().map_err(|e| e.to_string())?;
@@ -221,15 +219,9 @@ impl Engine {
     }
 
     fn secure_get(&self, raw: &str) -> Result<Response> {
-        self.secure_request(
-            Method::GET,
-            raw,
-            &[],
-            None,
-            Duration::from_secs(30 * 60),
-        )?
-        .error_for_status()
-        .map_err(|e| e.to_string())
+        self.secure_request(Method::GET, raw, &[], None, Duration::from_secs(30 * 60))?
+            .error_for_status()
+            .map_err(|e| e.to_string())
     }
 
     fn remote_json(&self, url: &str) -> Result<Value> {
@@ -415,8 +407,10 @@ impl Engine {
 
         // 已落盘且 SHA-256 校验匹配的缓存文件直接复用，跳过重复下载。
         if let Some(expected_hash) = expected {
-            let cached_path =
-                self.path(format!("cache/downloads/{}-{filename}", expected_hash.to_ascii_lowercase()))?;
+            let cached_path = self.path(format!(
+                "cache/downloads/{}-{filename}",
+                expected_hash.to_ascii_lowercase()
+            ))?;
             if cached_path.is_file() {
                 match verify_file_sha256(&cached_path) {
                     Ok((actual_hash, size)) if actual_hash.eq_ignore_ascii_case(expected_hash) => {
@@ -505,52 +499,54 @@ impl Engine {
                     continue;
                 }
 
-                let (append_mode, base_offset, expected_stream_len, expected_total_len) =
-                    if offset > 0 && response.status == StatusCode::PARTIAL_CONTENT {
-                        let Some((start, end, total)) = response
-                            .content_range
-                            .as_deref()
-                            .and_then(parse_content_range)
-                        else {
-                            let _ = fs::remove_file(&part_path);
-                            errors.push(format!(
-                                "{source_url}: missing or malformed HTTP 206 Content-Range"
-                            ));
-                            continue;
-                        };
-                        if start != offset {
-                            let _ = fs::remove_file(&part_path);
-                            errors.push(format!(
+                let (append_mode, base_offset, expected_stream_len, expected_total_len) = if offset
+                    > 0
+                    && response.status == StatusCode::PARTIAL_CONTENT
+                {
+                    let Some((start, end, total)) = response
+                        .content_range
+                        .as_deref()
+                        .and_then(parse_content_range)
+                    else {
+                        let _ = fs::remove_file(&part_path);
+                        errors.push(format!(
+                            "{source_url}: missing or malformed HTTP 206 Content-Range"
+                        ));
+                        continue;
+                    };
+                    if start != offset {
+                        let _ = fs::remove_file(&part_path);
+                        errors.push(format!(
                                 "{source_url}: HTTP 206 Content-Range start {start} != requested {offset}"
                             ));
-                            continue;
-                        }
-                        if total.is_some_and(|t| t > MAX_DOWNLOAD) || end >= MAX_DOWNLOAD {
-                            let _ = fs::remove_file(&part_path);
-                            return Err("Download exceeds 2 GiB limit".into());
-                        }
-                        let span_len = end - start + 1;
-                        if response.content_length.is_some_and(|cl| cl != span_len) {
-                            let _ = fs::remove_file(&part_path);
-                            errors.push(format!(
-                                "{source_url}: HTTP 206 Content-Length disagrees with Content-Range"
-                            ));
-                            continue;
-                        }
-                        (true, offset, Some(span_len), total)
-                    } else if response.status == StatusCode::OK {
-                        if response.content_length.is_some_and(|cl| cl > MAX_DOWNLOAD) {
-                            let _ = fs::remove_file(&part_path);
-                            return Err("Download exceeds 2 GiB limit".into());
-                        }
-                        (false, 0, response.content_length, response.content_length)
-                    } else {
+                        continue;
+                    }
+                    if total.is_some_and(|t| t > MAX_DOWNLOAD) || end >= MAX_DOWNLOAD {
+                        let _ = fs::remove_file(&part_path);
+                        return Err("Download exceeds 2 GiB limit".into());
+                    }
+                    let span_len = end - start + 1;
+                    if response.content_length.is_some_and(|cl| cl != span_len) {
+                        let _ = fs::remove_file(&part_path);
                         errors.push(format!(
-                            "{source_url}: unexpected HTTP status {} for offset {offset}",
-                            response.status
+                            "{source_url}: HTTP 206 Content-Length disagrees with Content-Range"
                         ));
-                        break;
-                    };
+                        continue;
+                    }
+                    (true, offset, Some(span_len), total)
+                } else if response.status == StatusCode::OK {
+                    if response.content_length.is_some_and(|cl| cl > MAX_DOWNLOAD) {
+                        let _ = fs::remove_file(&part_path);
+                        return Err("Download exceeds 2 GiB limit".into());
+                    }
+                    (false, 0, response.content_length, response.content_length)
+                } else {
+                    errors.push(format!(
+                        "{source_url}: unexpected HTTP status {} for offset {offset}",
+                        response.status
+                    ));
+                    break;
+                };
 
                 let write_outcome: std::result::Result<u64, String> = (|| {
                     let mut file = if append_mode {
@@ -659,8 +655,10 @@ impl Engine {
 
                 // 无预期 SHA-256 时绝不用 {actual_hash} 命名缓存文件，避免后续代码将其误当成已校验产物；
                 // 改用 unverified- 前缀落盘，并在日志与返回值中显式声明本次未做完整性校验。
-                let unverified_path =
-                    self.path(format!("cache/downloads/unverified-{}-{filename}", new_id()))?;
+                let unverified_path = self.path(format!(
+                    "cache/downloads/unverified-{}-{filename}",
+                    new_id()
+                ))?;
                 persist_verified_part(&part_path, &unverified_path)?;
                 eprintln!(
                     "[eac-launcher][download] unverified download (no expected SHA-256, integrity not verified): path={} sha256={} size={}",
@@ -1027,7 +1025,10 @@ mod tests {
             parse_content_range("bytes 0-99/200"),
             Some((0, 99, Some(200)))
         );
-        assert_eq!(parse_content_range("bytes 100-199/*"), Some((100, 199, None)));
+        assert_eq!(
+            parse_content_range("bytes 100-199/*"),
+            Some((100, 199, None))
+        );
         assert_eq!(parse_content_range("bytes 200-100/300"), None);
         assert_eq!(parse_content_range("bytes 100-200/200"), None);
         assert_eq!(parse_content_range("items 0-10/20"), None);
@@ -1039,7 +1040,9 @@ mod tests {
         let engine = Engine::at(dir.path()).unwrap();
         let payload: Vec<u8> = (0..150_000).map(|i| (i % 251) as u8).collect();
         let expected_sha = sha256_hex(&payload);
-        let url = "https://github.com/Ebony-Vinyl/EAC-Desktop/releases/download/v1.0.0/bundle.dshpack".to_string();
+        let url =
+            "https://github.com/Ebony-Vinyl/EAC-Desktop/releases/download/v1.0.0/bundle.dshpack"
+                .to_string();
 
         let mut calls = Vec::new();
         let result = engine
@@ -1111,51 +1114,60 @@ mod tests {
 
         let mut trace = Vec::new();
         let result = engine
-            .download_with_fetcher(&sources, "kernel.tgz", Some(&expected_sha), |url, offset| {
-                trace.push((url.to_string(), offset));
-                if url.contains("broken-primary") {
-                    Ok(TransferResponse {
-                        status: StatusCode::NOT_FOUND,
-                        content_length: None,
-                        content_range: None,
-                        body: Box::new(std::io::empty()),
-                    })
-                } else if url.contains("partial-mirror") {
-                    // Fails mid-way on first attempt, then returns 503 on subsequent attempts.
-                    if offset == 0 {
+            .download_with_fetcher(
+                &sources,
+                "kernel.tgz",
+                Some(&expected_sha),
+                |url, offset| {
+                    trace.push((url.to_string(), offset));
+                    if url.contains("broken-primary") {
                         Ok(TransferResponse {
-                            status: StatusCode::OK,
-                            content_length: Some(payload.len() as u64),
+                            status: StatusCode::NOT_FOUND,
+                            content_length: None,
                             content_range: None,
-                            body: Box::new(FailingPrefixReader {
-                                data: payload.clone(),
-                                pos: 0,
-                                fail_at: 20,
-                            }),
+                            body: Box::new(std::io::empty()),
                         })
+                    } else if url.contains("partial-mirror") {
+                        // Fails mid-way on first attempt, then returns 503 on subsequent attempts.
+                        if offset == 0 {
+                            Ok(TransferResponse {
+                                status: StatusCode::OK,
+                                content_length: Some(payload.len() as u64),
+                                content_range: None,
+                                body: Box::new(FailingPrefixReader {
+                                    data: payload.clone(),
+                                    pos: 0,
+                                    fail_at: 20,
+                                }),
+                            })
+                        } else {
+                            Err("mirror upstream timeout".into())
+                        }
                     } else {
-                        Err("mirror upstream timeout".into())
+                        // Third mirror seamlessly resumes from byte 20!
+                        let rest = payload[offset as usize..].to_vec();
+                        Ok(TransferResponse {
+                            status: StatusCode::PARTIAL_CONTENT,
+                            content_length: Some(rest.len() as u64),
+                            content_range: Some(format!(
+                                "bytes {offset}-{}/{}",
+                                payload.len() - 1,
+                                payload.len()
+                            )),
+                            body: Box::new(std::io::Cursor::new(rest)),
+                        })
                     }
-                } else {
-                    // Third mirror seamlessly resumes from byte 20!
-                    let rest = payload[offset as usize..].to_vec();
-                    Ok(TransferResponse {
-                        status: StatusCode::PARTIAL_CONTENT,
-                        content_length: Some(rest.len() as u64),
-                        content_range: Some(format!(
-                            "bytes {offset}-{}/{}",
-                            payload.len() - 1,
-                            payload.len()
-                        )),
-                        body: Box::new(std::io::Cursor::new(rest)),
-                    })
-                }
-            })
+                },
+            )
             .expect("third mirror should finish resumed download");
 
         assert_eq!(result["sha256"], expected_sha);
         assert_eq!(trace.first().unwrap().1, 0);
-        assert_eq!(trace.last().unwrap().1, 20, "third mirror resumed from partial offset 20");
+        assert_eq!(
+            trace.last().unwrap().1,
+            20,
+            "third mirror resumed from partial offset 20"
+        );
     }
 
     #[test]
@@ -1188,7 +1200,10 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
             .collect();
-        assert!(partials.is_empty(), "corrupted .part must be discarded immediately");
+        assert!(
+            partials.is_empty(),
+            "corrupted .part must be discarded immediately"
+        );
 
         // Second: tampered mirror fails SHA-256 -> automatically switches to healthy mirror
         // that ignores Range and returns full 200 OK after an initial partial drop.
@@ -1282,8 +1297,7 @@ mod tests {
         let engine = Engine::at(dir.path()).unwrap();
         let payload = b"unverified-download-payload-bytes".to_vec();
         let actual_sha = sha256_hex(&payload);
-        let url =
-            "https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe".to_string();
+        let url = "https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe".to_string();
 
         let result = engine
             .download_with_fetcher(

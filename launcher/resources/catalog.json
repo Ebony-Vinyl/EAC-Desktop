@@ -20,21 +20,15 @@
   "sources": [
     {
       "id": "eac-market",
-      "name": "EAC 社区插件市场",
-      "url": "https://github.com/look-back-lysj/deep-seek-harness-Unity",
-      "description": "固定提交目录，保留上游撤回与禁止安装状态"
+      "name": "Mojobox 插件市场",
+      "url": "https://mojobox.cn/",
+      "description": "Mojobox 插件市场站点"
     },
     {
       "id": "awesome-dsh",
       "name": "Awesome DSH 插件目录",
       "url": "https://github.com/awesome-dsh-plugin/awesome-dsh-plugin",
       "description": "npm 社区插件聚合目录（dsh-plugin-catalog 包）"
-    },
-    {
-      "id": "eac-pack",
-      "name": "EAC Pack",
-      "url": "https://github.com/Ebony-Vinyl/EAC-Pack",
-      "description": "EAC / AIO 套件与官方宿主适配记录"
     },
     {
       "id": "official",
@@ -76133,49 +76127,6 @@
     }
   ],
   "packs": [
-    {
-      "id": "eac-community-suite",
-      "name": "EAC / AIO 完整整合包",
-      "description": "安装 EAC-Pack v0.2.1 的完整公开发行包，保留其组件兼容性守卫。",
-      "source": "https://github.com/Ebony-Vinyl/EAC-Pack/releases/tag/v0.2.1",
-      "plugins": [
-        {
-          "ref": "https://github.com/Ebony-Vinyl/EAC-Pack/releases/download/v0.2.1/dsh-plugin-suite-0.2.1.tgz",
-          "sha256": "d8a6f0a8cf9777961f29af6dfb780011d5c90481cc79e52a2973d31ea8553c2f"
-        }
-      ]
-    },
-    {
-      "id": "community-market-starter",
-      "name": "DSH 社区市场工作区",
-      "description": "官方内核与 DSH Market 的独立工作区。",
-      "source": "https://github.com/dsh-market/dsh-market",
-      "plugins": [
-        {
-          "ref": "https://registry.npmjs.org/dshmarket/-/dshmarket-1.70.1.tgz",
-          "sha256": "8d46bc635cb5d274a4774c7fdb48328c7799b5d784e130e6c01a15a8820dbf8f"
-        }
-      ]
-    },
-    {
-      "id": "eac-market-starter",
-      "name": "EAC 市场起步包",
-      "description": "官方 Harness 与 EAC 社区市场的最小组合，其余插件按需安装。",
-      "source": "https://github.com/look-back-lysj/deep-seek-harness-Unity",
-      "plugins": [
-        {
-          "ref": "https://gitee.com/flowing-shadows-like-scenes/deep-seek-harness-unity-mirror/raw/master/artifacts/sha256/a8856180264fea4ba949ac6505c10a71bbf512cfa0dda253992994711904be7c/dsh-eac-market-0.1.0-mvp.9.tgz",
-          "sha256": "a8856180264fea4ba949ac6505c10a71bbf512cfa0dda253992994711904be7c"
-        }
-      ]
-    },
-    {
-      "id": "official-clean",
-      "name": "官方纯净工作区",
-      "description": "选定内核的独立 Web 实例，保持空插件集合。",
-      "source": "https://github.com/deepseek-ai/deep-seek-harness",
-      "plugins": []
-    },
     {
       "id": "dev.mojobox.focus-kit",
       "name": "专注工作包",

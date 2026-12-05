@@ -69,6 +69,8 @@ pub struct Task {
     pub progress: Option<f64>,
     pub message: String,
     pub timestamp: String,
+    #[serde(default)]
+    pub pid: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

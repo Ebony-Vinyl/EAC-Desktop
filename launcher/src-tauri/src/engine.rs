@@ -2,8 +2,7 @@ use crate::{
     achievements,
     files::{self, canonical, managed, text},
     model::*,
-    process,
-    social,
+    process, social,
 };
 use serde_json::{json, Value};
 use std::{
@@ -20,6 +19,10 @@ use std::{
 
 const CATALOG: &str = include_str!("../../resources/catalog.json");
 const CLI_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+thread_local! {
+    static CURRENT_TASK_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 
 #[derive(Clone)]
 pub struct Engine {
@@ -184,6 +187,7 @@ impl Engine {
                     progress: None,
                     message: "Operation started".into(),
                     timestamp: now(),
+                    pid: None,
                 });
                 Ok(())
             })?;
@@ -191,24 +195,32 @@ impl Engine {
         } else {
             None
         };
+        if task.is_some() {
+            CURRENT_TASK_ID.with(|c| *c.borrow_mut() = task.clone());
+            process::reset_last_spawned_pid();
+        }
         let result = self
             .dispatch(action, &payload)
             .map_err(|error| redact_diagnostics(&error));
         if let Some(id) = task {
             self.state(|state| {
                 if let Some(task) = state.tasks.iter_mut().find(|task| task.id == id) {
-                    task.status = if result.is_ok() {
-                        "completed"
-                    } else {
-                        "failed"
+                    task.pid = process::last_spawned_pid();
+                    // 被 kill_task 强制终止的任务不再被本次调用结果覆盖。
+                    if task.status != "cancelled" {
+                        task.status = if result.is_ok() {
+                            "completed"
+                        } else {
+                            "failed"
+                        }
+                        .into();
+                        task.progress = if result.is_ok() { Some(1.0) } else { None };
+                        task.message = match &result {
+                            Ok(_) => "Operation completed".into(),
+                            Err(error) => error.clone(),
+                        };
+                        task.timestamp = now();
                     }
-                    .into();
-                    task.progress = if result.is_ok() { Some(1.0) } else { None };
-                    task.message = match &result {
-                        Ok(_) => "Operation completed".into(),
-                        Err(error) => error.clone(),
-                    };
-                    task.timestamp = now();
                 }
                 Ok(())
             })?;
@@ -238,6 +250,7 @@ impl Engine {
             "remove_kernel" => self.remove_kernel(required(payload, "id")?),
             "launch_instance" => self.launch(required(payload, "id")?),
             "stop_instance" => self.stop(required(payload, "id")?),
+            "kill_task" => self.kill_task(required(payload, "id")?),
             "instance_logs" => {
                 let instance = self.instance(required(payload, "id")?)?;
                 Ok(
@@ -293,8 +306,8 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Result<Value> {
-        let (mut instances, kernels, tasks, settings, achievements, client_configured) =
-            self.state(|state| {
+        let (mut instances, kernels, tasks, settings, achievements, client_configured) = self
+            .state(|state| {
                 for instance in &mut state.instances {
                     if let Some(record) = state.processes.get(&instance.id) {
                         if !process::alive(record) {
@@ -332,7 +345,7 @@ impl Engine {
             }
         }
         Ok(json!({
-            "root": text(&self.root),
+            "root": text(&files::external(&self.root)),
             "platform": std::env::consts::OS,
             "instances": instances,
             "kernels": kernels,
@@ -564,7 +577,9 @@ impl Engine {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            let modified = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let modified = metadata
+                .modified()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
             entries.push((entry.path(), modified));
         }
         entries.sort_by(|a, b| b.1.cmp(&a.1));
@@ -587,10 +602,13 @@ impl Engine {
     // 完整校验仍由 register_kernel 在注册时执行——这里不运行任何命令。
     fn discover_local(&self) -> Result<Value> {
         // 注册表里的路径来自 fs::canonicalize（Windows 带 \\?\ 前缀），归一化后比较。
-        let normalize = |value: &str| files::external(Path::new(value)).to_string_lossy().replace('\\', "/");
-        let registered: Vec<String> = self.state(|state| {
-            Ok(state.kernels.iter().map(|k| normalize(&k.path)).collect())
-        })?;
+        let normalize = |value: &str| {
+            files::external(Path::new(value))
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let registered: Vec<String> =
+            self.state(|state| Ok(state.kernels.iter().map(|k| normalize(&k.path)).collect()))?;
         let mut roots: Vec<(String, PathBuf, usize)> = Vec::new();
         roots.push(("启动器内核目录".into(), self.root.join("kernels"), 1));
         if let Some(home) = dirs::home_dir() {
@@ -605,14 +623,20 @@ impl Engine {
             roots.push(("本机程序目录".into(), data_local.join("Programs"), 2));
         }
         #[cfg(not(windows))]
-        roots.push(("npm 全局包".into(), PathBuf::from("/usr/lib/node_modules"), 2));
+        roots.push((
+            "npm 全局包".into(),
+            PathBuf::from("/usr/lib/node_modules"),
+            2,
+        ));
         if let Ok(custom) = std::env::var("DSH_HOME") {
             roots.push(("DSH_HOME".into(), PathBuf::from(custom), 2));
         }
         let mut kernels: Vec<Value> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         'roots: for (label, root, depth) in roots {
-            let Ok(top) = fs::read_dir(&root) else { continue };
+            let Ok(top) = fs::read_dir(&root) else {
+                continue;
+            };
             for entry in top.flatten() {
                 let dir = entry.path();
                 if !dir.is_dir() {
@@ -620,13 +644,20 @@ impl Engine {
                 }
                 for probe in std::iter::once(dir.clone()).chain(
                     (depth > 1).then(|| ()).into_iter().flat_map(|_| {
-                        fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path()))
+                        fs::read_dir(&dir)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e.ok().map(|e| e.path()))
                     }),
                 ) {
                     if let Some(mut candidate) = self.kernel_candidate(&probe, &label) {
-                        let directory = candidate["directory"].as_str().unwrap_or_default().to_string();
+                        let directory = candidate["directory"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string();
                         if seen.insert(directory.clone()) {
-                            candidate["alreadyRegistered"] = json!(registered.iter().any(|p| normalize(p) == directory));
+                            candidate["alreadyRegistered"] =
+                                json!(registered.iter().any(|p| normalize(p) == directory));
                             kernels.push(candidate);
                             if kernels.len() >= 40 {
                                 break 'roots;
@@ -636,7 +667,12 @@ impl Engine {
                 }
             }
         }
-        kernels.sort_by(|a, b| b["valid"].as_bool().cmp(&a["valid"].as_bool()).then_with(|| a["version"].as_str().cmp(&b["version"].as_str())));
+        kernels.sort_by(|a, b| {
+            b["valid"]
+                .as_bool()
+                .cmp(&a["valid"].as_bool())
+                .then_with(|| a["version"].as_str().cmp(&b["version"].as_str()))
+        });
         // 本机已有 DSH 工作区（实例 home 的特征是 profiles/web 目录）：
         // 可在新建实例时直接绑定，不复制、不改动。
         let mut workspaces: Vec<Value> = Vec::new();
@@ -650,34 +686,55 @@ impl Engine {
             if let Ok(custom) = std::env::var("DSH_HOME") {
                 ws_roots.push(("DSH_HOME".into(), PathBuf::from(custom)));
             }
-            let own_root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
+            let own_root = self
+                .root
+                .canonicalize()
+                .unwrap_or_else(|_| self.root.clone());
             let bound: Vec<String> = self.state(|state| {
                 Ok(state
                     .instances
                     .iter()
                     .filter(|i| !i.workspace.is_empty())
-                    .map(|i| files::external(Path::new(&i.workspace)).to_string_lossy().replace('\\', "/"))
+                    .map(|i| {
+                        files::external(Path::new(&i.workspace))
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    })
                     .collect())
             })?;
             let mut seen_ws = std::collections::HashSet::new();
             'ws: for (label, root) in ws_roots {
-                let children = fs::read_dir(&root).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir());
+                let children = fs::read_dir(&root)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir());
                 for dir in std::iter::once(root.clone()).chain(children) {
                     if !dir.join("profiles/web").is_dir() {
                         continue;
                     }
-                    let Ok(canonical_dir) = canonical(&dir) else { continue };
+                    let Ok(canonical_dir) = canonical(&dir) else {
+                        continue;
+                    };
                     if canonical_dir.starts_with(&own_root) {
                         continue; // 启动器自管的实例目录，不重复收录
                     }
-                    let path = files::external(&canonical_dir).to_string_lossy().replace('\\', "/");
+                    let path = files::external(&canonical_dir)
+                        .to_string_lossy()
+                        .replace('\\', "/");
                     if !seen_ws.insert(path.clone()) {
                         continue;
                     }
-                    let plugin_count = files::read_json::<Value>(&canonical_dir.join("profiles/web/package.json"))
-                        .ok()
-                        .and_then(|m| m.get("dependencies").and_then(Value::as_object).map(|o| o.len()))
-                        .unwrap_or(0);
+                    let plugin_count =
+                        files::read_json::<Value>(&canonical_dir.join("profiles/web/package.json"))
+                            .ok()
+                            .and_then(|m| {
+                                m.get("dependencies")
+                                    .and_then(Value::as_object)
+                                    .map(|o| o.len())
+                            })
+                            .unwrap_or(0);
                     workspaces.push(json!({
                         "path": path,
                         "name": canonical_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "workspace".into()),
@@ -695,19 +752,30 @@ impl Engine {
         if let Some(data_local) = dirs::data_local_dir() {
             let programs = data_local.join("Programs");
             let Ok(top) = fs::read_dir(&programs) else {
-                return Ok(json!({ "kernels": kernels, "workspaces": workspaces, "desktops": desktops }));
+                return Ok(
+                    json!({ "kernels": kernels, "workspaces": workspaces, "desktops": desktops }),
+                );
             };
             for entry in top.flatten() {
-                let Ok(exes) = fs::read_dir(entry.path()) else { continue };
+                let Ok(exes) = fs::read_dir(entry.path()) else {
+                    continue;
+                };
                 for exe in exes.flatten() {
                     let path = exe.path();
-                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
                     if !name.to_ascii_lowercase().ends_with(".exe") {
                         continue;
                     }
                     let lowered = name.to_ascii_lowercase();
-                    let matched = ["deepseek", "harness", "eac", "dsh"].iter().any(|word| lowered.contains(word));
-                    let big = exe.metadata().map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false);
+                    let matched = ["deepseek", "harness", "eac", "dsh"]
+                        .iter()
+                        .any(|word| lowered.contains(word));
+                    let big = exe
+                        .metadata()
+                        .map(|m| m.len() > 5 * 1024 * 1024)
+                        .unwrap_or(false);
                     if matched && big {
                         desktops.push(json!({
                             "name": name.trim_end_matches(".exe"),
@@ -728,15 +796,24 @@ impl Engine {
 
     // 候选目录：本身就是包目录，或是 node_modules/@deepseek-ai/dsh 的父目录。
     fn kernel_candidate(&self, dir: &Path, label: &str) -> Option<Value> {
-        for package in [dir.to_path_buf(), dir.join("node_modules/@deepseek-ai/dsh"), dir.join("@deepseek-ai/dsh")] {
-            let Ok(manifest) = files::read_json::<Value>(&package.join("package.json")) else { continue };
+        for package in [
+            dir.to_path_buf(),
+            dir.join("node_modules/@deepseek-ai/dsh"),
+            dir.join("@deepseek-ai/dsh"),
+        ] {
+            let Ok(manifest) = files::read_json::<Value>(&package.join("package.json")) else {
+                continue;
+            };
             if manifest["name"] != "@deepseek-ai/dsh" {
                 continue;
             }
             let version = manifest["version"].as_str().unwrap_or("unknown");
             let bin = manifest
                 .get("bin")
-                .and_then(|bin| bin.as_str().or_else(|| bin.get("dsh").and_then(Value::as_str)))
+                .and_then(|bin| {
+                    bin.as_str()
+                        .or_else(|| bin.get("dsh").and_then(Value::as_str))
+                })
                 .unwrap_or_default();
             let cli = package.join(bin);
             let cli_exists = !bin.is_empty() && cli.is_file();
@@ -781,7 +858,9 @@ impl Engine {
         let profile = probe_home.join("profiles/web");
         fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
         let probe_instance_id = "probe".to_string();
-        let workspace = validate_workspace(&dirs::home_dir().map_or_else(|| ".".to_string(), |h| h.to_string_lossy().to_string()))?;
+        let workspace = validate_workspace(
+            &dirs::home_dir().map_or_else(|| ".".to_string(), |h| h.to_string_lossy().to_string()),
+        )?;
         let mut results: Vec<Value> = Vec::new();
         for reference in &references {
             let mut command = process::command(files::external(Path::new(&kernel.node_path)));
@@ -789,11 +868,23 @@ impl Engine {
             command
                 .args(["plugin", "--profile", "web", "add", reference])
                 .env("DSH_HOME", files::external(&probe_home))
-                .env("DSH_EAC_DATA_ROOT", files::external(&probe_home.join("eac-desktop")))
-                .env("DSH_DESKTOP_USER_DATA_DIR", files::external(&probe_home.join("desktop-user-data")))
+                .env(
+                    "DSH_EAC_DATA_ROOT",
+                    files::external(&probe_home.join("eac-desktop")),
+                )
+                .env(
+                    "DSH_DESKTOP_USER_DATA_DIR",
+                    files::external(&probe_home.join("desktop-user-data")),
+                )
                 .env("EAC_LAUNCHER_INSTANCE_ID", &probe_instance_id)
-                .env("npm_config_store_dir", files::external(&probe_home.join(".pnpm-store")))
-                .env("npm_config_cache", files::external(&probe_home.join(".npm-cache")))
+                .env(
+                    "npm_config_store_dir",
+                    files::external(&probe_home.join(".pnpm-store")),
+                )
+                .env(
+                    "npm_config_cache",
+                    files::external(&probe_home.join(".npm-cache")),
+                )
                 .env("npm_config_package_import_method", "copy")
                 .env("npm_config_virtual_store_dir", "node_modules/.pnpm")
                 .env_remove("NODE_PATH")
@@ -813,7 +904,13 @@ impl Engine {
                         entry["compatible"] = json!(null);
                         entry["note"] = json!("安装成功，但清单中没有可评估的插件依赖");
                     } else {
-                        let evaluation = self.probe_evaluate(&kernel, &profile, &manifests, &probe_home, &workspace)?;
+                        let evaluation = self.probe_evaluate(
+                            &kernel,
+                            &profile,
+                            &manifests,
+                            &probe_home,
+                            &workspace,
+                        )?;
                         let issues: Vec<Value> = evaluation
                             .iter()
                             .filter(|item| !item["issue"].is_null())
@@ -859,7 +956,10 @@ impl Engine {
             if let Some(deps) = manifest.get(field).and_then(Value::as_object) {
                 for name in deps.keys() {
                     valid_package_name(name)?;
-                    let metadata_path = managed(&self.root, &profile.join("node_modules").join(name).join("package.json"))?;
+                    let metadata_path = managed(
+                        &self.root,
+                        &profile.join("node_modules").join(name).join("package.json"),
+                    )?;
                     if metadata_path.exists() {
                         manifests.push(files::read_json::<Value>(&metadata_path)?);
                     }
@@ -869,7 +969,7 @@ impl Engine {
         Ok(manifests)
     }
 
-    // 官方评估器：与 preflight 共用临时文件清单传递，避免插件过多时触发 Windows 32,767 字符命令行上限。
+    // 官方评估器：与 preflight 共用临时文件清单，避免 Windows 命令行长度上限。
     fn probe_evaluate(
         &self,
         kernel: &Kernel,
@@ -886,13 +986,22 @@ impl Engine {
             |command| {
                 command
                     .env("DSH_HOME", files::external(home))
-                    .env("DSH_EAC_DATA_ROOT", files::external(&home.join("eac-desktop")))
+                    .env(
+                        "DSH_EAC_DATA_ROOT",
+                        files::external(&home.join("eac-desktop")),
+                    )
                     .env(
                         "DSH_DESKTOP_USER_DATA_DIR",
                         files::external(&home.join("desktop-user-data")),
                     )
-                    .env("npm_config_store_dir", files::external(&home.join(".pnpm-store")))
-                    .env("npm_config_cache", files::external(&home.join(".npm-cache")))
+                    .env(
+                        "npm_config_store_dir",
+                        files::external(&home.join(".pnpm-store")),
+                    )
+                    .env(
+                        "npm_config_cache",
+                        files::external(&home.join(".npm-cache")),
+                    )
                     .env_remove("NODE_PATH")
                     .env_remove("NODE_OPTIONS")
                     .current_dir(files::external(workspace));
@@ -988,9 +1097,9 @@ impl Engine {
         Ok(Kernel {
             id: new_id(),
             version: version.into(),
-            path: text(&package),
-            node_path: text(&node),
-            cli_path: text(&cli),
+            path: text(&files::external(&package)),
+            node_path: text(&files::external(&node)),
+            cli_path: text(&files::external(&cli)),
             installed_at: now(),
             source: source.into(),
             fingerprint: Some(kernel_fingerprint(&package, &cli)?),
@@ -1235,6 +1344,7 @@ impl Engine {
         }
         self.append_log(id, "Starting owned instance process")?;
         let (mut child, record) = process::spawn(command, &self.log(id)?)?;
+        self.record_task_pid(record.pid);
         let saved = self.state(|state| {
             let item = state
                 .instances
@@ -1423,6 +1533,36 @@ impl Engine {
             instance.pid = None;
             instance.url = None;
             state.processes.remove(id);
+            Ok(())
+        })?;
+        self.snapshot()
+    }
+
+    /// 把刚 spawn 的进程 pid 立刻写进当前任务记录，供 kill_task 在任务运行期间强杀。
+    fn record_task_pid(&self, pid: u32) {
+        let Some(id) = CURRENT_TASK_ID.with(|c| c.borrow().clone()) else {
+            return;
+        };
+        let _ = self.state(|state| {
+            if let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) {
+                task.pid = Some(pid);
+            }
+            Ok(())
+        });
+    }
+
+    fn kill_task(&self, id: &str) -> Result<Value> {
+        let pid =
+            self.state(|state| Ok(state.tasks.iter().find(|t| t.id == id).and_then(|t| t.pid)))?;
+        if let Some(pid) = pid {
+            let _ = process::kill(pid);
+        }
+        self.state(|state| {
+            if let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) {
+                task.status = "cancelled".into();
+                task.message = "已强制终止".into();
+                task.timestamp = now();
+            }
             Ok(())
         })?;
         self.snapshot()
@@ -2713,7 +2853,9 @@ mod tests {
             .unwrap();
         let instance = engine.instance(&id).unwrap();
         for _ in 0..8 {
-            engine.backup_kind(&instance, BackupKind::Automatic).unwrap();
+            engine
+                .backup_kind(&instance, BackupKind::Automatic)
+                .unwrap();
         }
         let automatic = engine.backup_entries(&id).unwrap();
         assert_eq!(automatic.len(), 3, "automatic safety points must rotate");
@@ -2725,8 +2867,14 @@ mod tests {
             engine.backup_kind(&instance, BackupKind::Manual).unwrap();
         }
         let entries = engine.backup_entries(&id).unwrap();
-        let manual = entries.iter().filter(|(_, m)| m.kind == BackupKind::Manual).count();
-        let auto = entries.iter().filter(|(_, m)| m.kind == BackupKind::Automatic).count();
+        let manual = entries
+            .iter()
+            .filter(|(_, m)| m.kind == BackupKind::Manual)
+            .count();
+        let auto = entries
+            .iter()
+            .filter(|(_, m)| m.kind == BackupKind::Automatic)
+            .count();
         assert_eq!(manual, 10, "manual backups keep a longer history");
         assert_eq!(auto, 3, "automatic rotation is independent of manual ones");
     }
@@ -2757,13 +2905,13 @@ mod tests {
         let id = engine
             .create_instance_record(&json!({"name":"Partial","kind":"official-desktop"}))
             .unwrap();
-        let partial = engine
-            .path(format!("backups/{id}/{}", new_id()))
-            .unwrap();
+        let partial = engine.path(format!("backups/{id}/{}", new_id())).unwrap();
         fs::create_dir_all(partial.join("home")).unwrap();
         assert!(engine.backup_entries(&id).unwrap().is_empty());
         let instance = engine.instance(&id).unwrap();
-        engine.backup_kind(&instance, BackupKind::Automatic).unwrap();
+        engine
+            .backup_kind(&instance, BackupKind::Automatic)
+            .unwrap();
         assert_eq!(engine.backup_entries(&id).unwrap().len(), 1);
     }
 
@@ -2847,7 +2995,9 @@ export function evaluatePluginCompatibility(manifest, _exemptions, kernelVersion
 
         let sample_cmd = build_compatibility_eval_command(
             &kernel,
-            &engine.path("cache/preflight-manifests-sample.json").unwrap(),
+            &engine
+                .path("cache/preflight-manifests-sample.json")
+                .unwrap(),
             &profile,
         );
         let cmd_len = command_line_char_len(&sample_cmd);
@@ -2869,7 +3019,9 @@ export function evaluatePluginCompatibility(manifest, _exemptions, kernelVersion
             )
             .expect("45-plugin preflight should succeed without os error 206");
         assert_eq!(results.len(), 45);
-        assert!(results.iter().all(|r| r["known"] == true && r["issue"].is_null()));
+        assert!(results
+            .iter()
+            .all(|r| r["known"] == true && r["issue"].is_null()));
 
         let leftover_ok: Vec<_> = fs::read_dir(engine.path("cache").unwrap())
             .unwrap()
@@ -2880,7 +3032,10 @@ export function evaluatePluginCompatibility(manifest, _exemptions, kernelVersion
                     .starts_with("preflight-manifests-")
             })
             .collect();
-        assert!(leftover_ok.is_empty(), "temp manifest must be cleaned up on success");
+        assert!(
+            leftover_ok.is_empty(),
+            "temp manifest must be cleaned up on success"
+        );
 
         // Failure path cleanup: broken kernel path causes Node evaluator to fail, temp file still removed.
         let broken_kernel = Kernel {
@@ -2905,6 +3060,9 @@ export function evaluatePluginCompatibility(manifest, _exemptions, kernelVersion
                     .starts_with("preflight-manifests-")
             })
             .collect();
-        assert!(leftover_err.is_empty(), "temp manifest must be cleaned up on failure");
+        assert!(
+            leftover_err.is_empty(),
+            "temp manifest must be cleaned up on failure"
+        );
     }
 }

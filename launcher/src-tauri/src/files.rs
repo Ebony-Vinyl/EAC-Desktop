@@ -243,9 +243,7 @@ fn rebase_entries(root: &Path, current: &Path, old_root: &Path) -> Result<()> {
 pub fn display_error(error: std::io::Error) -> String {
     const DISK_FULL: i32 = 112; // ERROR_DISK_FULL (Windows)
     if error.raw_os_error() == Some(DISK_FULL) || error.kind() == std::io::ErrorKind::StorageFull {
-        return format!(
-            "磁盘空间不足，无法写入备份或实例文件：{error}。请先清理磁盘后再重试。"
-        );
+        return format!("磁盘空间不足，无法写入备份或实例文件：{error}。请先清理磁盘后再重试。");
     }
     error.to_string()
 }
@@ -271,7 +269,8 @@ fn copy_entries(
             fs::create_dir(&dest).map_err(display_error)?;
             copy_entries(root, &path, &dest, links)?;
         } else if meta.is_file() {
-            fs::copy(&path, &dest).map_err(|e| format!("复制 {} 失败：{}", path.display(), display_error(e)))?;
+            fs::copy(&path, &dest)
+                .map_err(|e| format!("复制 {} 失败：{}", path.display(), display_error(e)))?;
         } else {
             return Err(format!("Unsupported special file: {}", path.display()));
         }
@@ -310,7 +309,9 @@ pub fn extract_zip(archive: &Path, destination: &Path) -> Result<()> {
     let mut names = std::collections::HashSet::new();
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
-        let name = entry.name().map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
         let relative = archive_path(&name)?;
         let normalized = text(&relative).to_ascii_lowercase();
         if !names.insert(normalized) {

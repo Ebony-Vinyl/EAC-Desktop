@@ -64,3 +64,10 @@ jobs:
       # npm test 的 pretest 会编译 TypeScript，同时完成类型检查。
       - name: Typecheck and run automated tests
         run: npm test
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test the native launcher
+        working-directory: ${{ github.workspace }}
+        run: cargo test --manifest-path launcher/src-tauri/Cargo.toml --locked --lib
