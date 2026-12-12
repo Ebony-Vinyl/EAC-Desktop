@@ -438,7 +438,7 @@
         "packageName": "dsh-viewport-lock",
         "packageVersion": "1.0.1",
         "path": "dsh-desktop/assets/plugins/dsh-viewport-lock",
-        "treeSha256": "61811f5a6f6b828eff9fd5303d6bc8f4454650b25e31b90bee807dd47ebbb3f3"
+        "treeSha256": "f48b680971ac06e49c3a1544feb3f090c43e292c9d55e44c20a21e97a0c9c990"
       },
       "manifestEntrySha256": "e6e96d7072aceedcdaada60aa3a8fad6b33513f18bf36131e16956070e7ccb8b",
       "patchFiles": [],
@@ -449,7 +449,7 @@
       "source": {
         "kind": "internal",
         "name": "dsh-viewport-lock",
-        "sha256": "61811f5a6f6b828eff9fd5303d6bc8f4454650b25e31b90bee807dd47ebbb3f3",
+        "sha256": "f48b680971ac06e49c3a1544feb3f090c43e292c9d55e44c20a21e97a0c9c990",
         "version": "1.0.1"
       },
       "sourceCommit": null
