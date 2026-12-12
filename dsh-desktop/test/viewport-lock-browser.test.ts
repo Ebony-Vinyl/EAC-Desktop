@@ -143,3 +143,78 @@ test('typing and IME composition keep history still while long drafts and wheel 
     await page.close();
   }
 });
+
+test('synthetic send hover popover keeps a nonempty draft stable at the conversation bottom', browserOptions, async t => {
+  // Issue #485 scenario, with a synthetic fixed popover. This tests the
+  // viewport-lock geometry contract, not the actual kernel send-button UI.
+  const page = await fixture(t, false, 1920, 1032);
+  const editor = page.getByRole('textbox', { name: 'Draft' });
+  await editor.fill('Unsent draft');
+  await page.evaluate(() => {
+    const tools = document.getElementById('tools')!;
+    const send = document.createElement('button');
+    send.type = 'button';
+    send.textContent = 'Send';
+    tools.querySelector('span')!.replaceWith(send);
+    const panel = document.createElement('div');
+    panel.id = 'panel';
+    panel.textContent = 'Send message';
+    panel.style.background = '#ddd';
+    panel.style.display = 'none';
+    tools.parentElement!.appendChild(panel);
+    send.addEventListener('mouseenter', () => {
+      const rect = send.getBoundingClientRect();
+      panel.style.top = Math.max(0, rect.top - 64) + 'px';
+      panel.style.left = Math.max(0, rect.right - 180) + 'px';
+      panel.style.display = 'block';
+      panel.style.opacity = '1';
+    });
+    send.addEventListener('mouseleave', () => { panel.style.display = 'none'; });
+    const scroll = document.querySelector<HTMLElement>('[data-conversation-scroll]')!;
+    scroll.scrollTop = scroll.scrollHeight;
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const readGeometry = () => page.evaluate(() => {
+    const scroll = document.querySelector<HTMLElement>('[data-conversation-scroll]')!;
+    const seat = document.querySelector<HTMLElement>('[data-composer-seat]')!;
+    const rect = seat.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom, height: rect.height, scrollTop: scroll.scrollTop,
+      scrollHeight: scroll.scrollHeight, gap: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+      viewportBottom: scroll.getBoundingClientRect().bottom };
+  });
+  const before = await readGeometry();
+  assert.equal(await editor.textContent(), 'Unsent draft');
+  assert.ok(await page.locator('#history p').count() > 0);
+  assert.ok(before.gap <= 1, JSON.stringify(before));
+  const send = page.getByRole('button', { name: 'Send' });
+  const rect = await send.boundingBox();
+  assert.ok(rect);
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  const frames = await page.evaluate(async () => {
+    const scroll = document.querySelector<HTMLElement>('[data-conversation-scroll]')!;
+    const seat = document.querySelector<HTMLElement>('[data-composer-seat]')!;
+    const send = document.querySelector<HTMLButtonElement>('#tools button:last-child')!;
+    const panel = document.getElementById('panel')!;
+    const samples = [];
+    for (let i = 0; i < 120; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const rect = seat.getBoundingClientRect();
+      samples.push({ top: rect.top, bottom: rect.bottom, height: rect.height, scrollTop: scroll.scrollTop,
+        scrollHeight: scroll.scrollHeight, gap: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+        hovered: send.matches(':hover'), tooltipVisible: getComputedStyle(panel).display !== 'none' });
+    }
+    return samples;
+  });
+  await evidence(page, 'send-hover-at-bottom');
+  for (const [i, frame] of frames.entries()) {
+    assert.ok(frame.hovered && frame.tooltipVisible, 'hover lost at frame ' + i);
+    for (const key of ['top', 'bottom', 'height', 'scrollTop', 'scrollHeight', 'gap'] as const) {
+      assert.ok(Math.abs(frame[key] - before[key]) <= 1,
+        `${key} changed at frame ${i}: ${JSON.stringify({ before, frame })}`);
+    }
+    assert.ok(Math.abs(frame.bottom - before.viewportBottom) <= 1, 'composer lifted at frame ' + i);
+  }
+  await page.mouse.move(10, 10);
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('panel')!).display === 'none');
+  assert.deepEqual(await readGeometry(), before, 'leaving the send button must also preserve geometry');
+});
