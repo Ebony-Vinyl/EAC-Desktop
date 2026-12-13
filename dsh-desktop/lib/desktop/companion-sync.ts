@@ -26,7 +26,7 @@ import { isLiteDisabled, readInstallProfile } from './install-profile';
 import { seedLiteBundledSkins, applyOrcaSettingsLayoutFix, LITE_BUNDLED_SKINS } from './lite-skins';
 import { desktopProfile, desktopProfileDir, ensureDesktopProfileInit, BUNDLED_BUILTIN_PLUGINS } from './profile';
 import { ensureGuard } from './guard-box';
-import { applySessionManageFix, applyKernelTagToneFix, applyLegacyAgentPresetCompatFix } from './runtime-patches';
+import { applySessionManageFix, applyKernelTagToneFix, applyLegacyAgentPresetCompatFix, applyComposerTooltipPortalFix } from './runtime-patches';
 import { pluginCapabilityDetails } from './platform';
 import { writeFileAtomic } from '../atomic-json.js';
 import { explicitDisabledEntryIds, parsePatchData, removeDisabledRow, resolveBundleIdentities, resolveBundleIdentity, toggleBundleInPatch } from '../bundle-identity';
@@ -989,6 +989,8 @@ export function syncCompanionPlugins(): void {
     applyKernelTagToneFix();
     //  · 0.2.x 注册制内核下恢复 5.x 旧会话未知预设（如 anchored-standard）的安全回退（Issue #439）。
     applyLegacyAgentPresetCompatFix();
+    //  · 输入框按钮 Tooltip 启用原生 Portal，避免毛玻璃皮肤下滚到底部悬停触发包含块溢出闪烁（Issue #485）。
+    applyComposerTooltipPortalFix();
     const profileDirP = desktopProfileDir();
     // 内置社区 agent preset（anchored-standard：首请求锚定 Minimal 工具对，
     // 首次工具调用/回复后开放完整 Standard 目录）：安装到用户 preset 根。

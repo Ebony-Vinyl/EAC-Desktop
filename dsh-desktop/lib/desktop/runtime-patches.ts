@@ -285,3 +285,102 @@ export function applyLegacyAgentPresetCompatFix(): void {
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Issue #485：滚到底部悬停输入框发送按钮时，无 Portal 的 Tooltip 落入局部包含块
+// 导致气泡被推至视口底部外、撑大 scrollHeight 并触发吸底回弹无限闪烁。
+//
+// 根因：@deepseek-ai/dsh-client-ui-conversation 的 InputBar 中 3 处 Tooltip
+// （添加文件/指令、停止生成、主发送/停止按钮）未设置 portal: true，导致
+// position: fixed 的提示气泡（_bubble_*）直接渲染在 [data-composer-seat] 内部。
+// 当皮肤或样式在输入框卡片或 composerSeat 上设置 backdrop-filter / transform /
+// filter / contain 时，该祖先成为 position: fixed 包含块，按视口坐标计算的 top
+// 变成相对输入框向下偏移数百像素，撑大 [data-conversation-scroll] 的 scrollHeight；
+// 在已滚到底部时触发自动吸底把输入框顶飞，发送按钮脱离鼠标 -> Tooltip 卸载 ->
+// scrollHeight 缩回 -> 输入框弹回鼠标下方 -> 再次 hover 形成持续闪烁。
+//
+// 修法：为 InputBar 的 3 处 Tooltip 调用统一注入原生 portal: true（走 React
+// createPortal 挂至 document.body），彻底脱离局部包含块与滚动容器，且 100% 遵循
+// React 生命周期，无跨树移动节点引发的卸载崩溃风险。
+// ---------------------------------------------------------------------------
+
+export const COMPOSER_TOOLTIP_PORTAL_MARKER = 'dsh-desktop:composer-tooltip-portal-v1';
+
+const COMPOSER_TOOLTIP_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
+  {
+    name: 'input.commands',
+    pattern: /(\.Tooltip,\s*\{\r?\n([ \t]+)label:\s*t\("input\.commands"\),\r?\n\2side:\s*"top",\r?\n\2delayMs:\s*500,)/g,
+  },
+  {
+    name: 'input.stop',
+    pattern: /(\.Tooltip,\s*\{\r?\n([ \t]+)label:\s*t\("input\.stop"\),\r?\n\2shortcutKeys:\s*stopKeys,\r?\n\2side:\s*"top",\r?\n\2delayMs:\s*500,)/g,
+  },
+  {
+    name: 'input.primary',
+    pattern: /(\.Tooltip,\s*\{\r?\n([ \t]+)label:\s*primaryStops \? t\("input\.stop"\) : primaryLabel,\r?\n\2shortcutKeys:\s*primaryStops \? stopKeys : void 0,\r?\n\2side:\s*"top",\r?\n\2delayMs:\s*500,)/g,
+  },
+];
+
+export function patchComposerTooltipPortalSource(source: string): string | undefined {
+  if (source.includes(COMPOSER_TOOLTIP_PORTAL_MARKER)) return source;
+  // 先校验全部 3 处锚点均恰好唯一命中，保证原子生效、杜绝半补丁状态。
+  for (const item of COMPOSER_TOOLTIP_PATTERNS) {
+    const matches = source.match(item.pattern);
+    if (!matches || matches.length !== 1) return undefined;
+  }
+  let next = source;
+  for (const item of COMPOSER_TOOLTIP_PATTERNS) {
+    next = next.replace(
+      item.pattern,
+      (_full, head: string, indent: string) =>
+        `${head}\n${indent}portal: true, /* ${COMPOSER_TOOLTIP_PORTAL_MARKER} */`,
+    );
+  }
+  return next;
+}
+
+export function applyComposerTooltipPortalToNodeModules(
+  nmRoot: string,
+  log: (msg: string) => void = () => {},
+): number {
+  const file = path.join(nmRoot, '@deepseek-ai', 'dsh-client-ui-conversation', 'lib', 'client.js');
+  if (!fs.existsSync(file)) return 0;
+  let original: string;
+  try {
+    original = fs.readFileSync(file, 'utf8');
+  } catch {
+    return 0;
+  }
+  const next = patchComposerTooltipPortalSource(original);
+  if (next === undefined) {
+    log(`跳过输入框 Tooltip Portal 补丁（锚点未匹配: ${file}）`);
+    return 0;
+  }
+  if (next === original) return 0;
+  writeFileAtomic(file, next);
+  log(`已应用输入框 Tooltip Portal 补丁: ${file}`);
+  return 1;
+}
+
+export function assertComposerTooltipPortalApplied(nmRoot: string): void {
+  const file = path.join(nmRoot, '@deepseek-ai', 'dsh-client-ui-conversation', 'lib', 'client.js');
+  if (!fs.existsSync(file)) return;
+  const content = fs.readFileSync(file, 'utf8');
+  const markerCount = content.split(COMPOSER_TOOLTIP_PORTAL_MARKER).length - 1;
+  if (markerCount < COMPOSER_TOOLTIP_PATTERNS.length) {
+    throw new Error(
+      `[composer-tooltip-portal] expected ${COMPOSER_TOOLTIP_PATTERNS.length} markers (${COMPOSER_TOOLTIP_PORTAL_MARKER}) in ${file}, found ${markerCount}`,
+    );
+  }
+}
+
+export function applyComposerTooltipPortalFix(): void {
+  for (const root of runtimePatchRoots()) {
+    if (!root || !fs.existsSync(root)) continue;
+    try {
+      applyComposerTooltipPortalToNodeModules(root, (m) => ctx.log('boot', m));
+    } catch (err) {
+      ctx.log('boot', '输入框 Tooltip Portal 补丁失败(' + root + '): ' + (err as Error).message);
+    }
+  }
+}
