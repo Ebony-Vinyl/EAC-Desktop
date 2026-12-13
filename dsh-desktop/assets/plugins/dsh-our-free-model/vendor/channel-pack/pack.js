@@ -66618,8 +66618,6 @@ import { randomBytes as randomBytes13 } from "node:crypto";
 var GEMINI_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 var GEMINI_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 var GEMINI_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo";
-var GEMINI_DEFAULT_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-var GEMINI_DEFAULT_CLIENT_SECRET = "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";
 var GEMINI_CALLBACK_PATH = "/oauth-callback";
 var GEMINI_REDIRECT_HOST = "localhost";
 var GEMINI_AUTH_FLOW_TIMEOUT_MS = 36e4;
@@ -66645,11 +66643,12 @@ var GeminiLoginExpiredError = class extends Error {
 };
 function geminiClientId() {
   const fromEnv = process.env.CMDC_PAK_GOOGLE_CLIENT_ID?.trim();
-  return fromEnv !== void 0 && fromEnv !== "" ? fromEnv : GEMINI_DEFAULT_CLIENT_ID;
+  if (fromEnv !== void 0 && fromEnv !== "") return fromEnv;
+  throw new Error("\u672A\u914D\u7F6E Google OAuth Client ID\uFF0C\u8BF7\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF CMDC_PAK_GOOGLE_CLIENT_ID \u6CE8\u5165\u8FD0\u884C\u65F6\u51ED\u636E");
 }
 function geminiClientSecret() {
   const fromEnv = process.env.CMDC_PAK_GOOGLE_CLIENT_SECRET?.trim();
-  return fromEnv !== void 0 && fromEnv !== "" ? fromEnv : GEMINI_DEFAULT_CLIENT_SECRET;
+  return fromEnv !== void 0 && fromEnv !== "" ? fromEnv : void 0;
 }
 function buildGeminiAuthUrl(flow) {
   const query = new URLSearchParams({
@@ -66760,15 +66759,17 @@ async function postGeminiForm(endpoint, form, fetcher, signal) {
 }
 async function exchangeGeminiCode(code, redirectUri, options = {}) {
   const fetcher = options.fetcher ?? fetch;
+  const form = {
+    client_id: geminiClientId(),
+    code,
+    grant_type: "authorization_code",
+    redirect_uri: redirectUri
+  };
+  const secret = geminiClientSecret();
+  if (secret !== void 0) form.client_secret = secret;
   const payload = await postGeminiForm(
     GEMINI_TOKEN_ENDPOINT,
-    {
-      client_id: geminiClientId(),
-      client_secret: geminiClientSecret(),
-      code,
-      grant_type: "authorization_code",
-      redirect_uri: redirectUri
-    },
+    form,
     fetcher,
     options.signal
   );
@@ -66777,14 +66778,16 @@ async function exchangeGeminiCode(code, redirectUri, options = {}) {
 async function refreshGeminiCredential(refreshToken2, options = {}) {
   if (refreshToken2 === "") throw new Error("\u6CA1\u6709 refresh_token\uFF0C\u9700\u8981\u91CD\u65B0\u6388\u6743");
   const fetcher = options.fetcher ?? fetch;
+  const form = {
+    client_id: geminiClientId(),
+    refresh_token: refreshToken2,
+    grant_type: "refresh_token"
+  };
+  const secret = geminiClientSecret();
+  if (secret !== void 0) form.client_secret = secret;
   const payload = await postGeminiForm(
     GEMINI_TOKEN_ENDPOINT,
-    {
-      client_id: geminiClientId(),
-      client_secret: geminiClientSecret(),
-      refresh_token: refreshToken2,
-      grant_type: "refresh_token"
-    },
+    form,
     fetcher,
     options.signal
   );
@@ -66854,6 +66857,8 @@ async function listenCallback(handler, preferredPort) {
   return attempt(preferredPort);
 }
 async function startGeminiOAuthFlow(options = {}) {
+  // 前置校验运行时凭据，避免未配置 CMDC_PAK_GOOGLE_CLIENT_ID 时先起本地监听端口造成泄漏
+  geminiClientId();
   const state = randomBytes13(16).toString("hex");
   let resolveCode = () => {
   };
